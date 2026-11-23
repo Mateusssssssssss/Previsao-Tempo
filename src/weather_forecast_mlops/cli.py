@@ -23,11 +23,39 @@ def main() -> None:
     training = commands.add_parser("train", help="Roda a avaliação retrospectiva dos candidatos.")
     training.add_argument("--train-config", type=Path, default=Path("configs/train.yaml"))
     training.add_argument("--output", type=Path, default=Path("reports/metrics"))
+    candidate = commands.add_parser("candidate", help="Train and track a candidate model.")
+    candidate.add_argument("--model-dir", type=Path, default=Path("artifacts/model"))
+    approve = commands.add_parser("approve", help="Manually approve a candidate.")
+    approve.add_argument("--model-dir", type=Path, default=Path("artifacts/model"))
+    predict = commands.add_parser("predict", help="Record the next-day forecast.")
+    predict.add_argument("--model-dir", type=Path, default=Path("artifacts/model"))
+    commands.add_parser("reconcile", help="Record available ERA5 references.")
+    commands.add_parser("metrics", help="Report production errors.")
     args = parser.parse_args()
     try:
         data = load_data_config(args.data_config)
         engine = database_engine()
         try:
+            if args.command == "approve":
+                from weather_forecast_mlops.modeling.production import approve_candidate
+                print(approve_candidate(args.model_dir))
+                return
+            if args.command == "candidate":
+                from weather_forecast_mlops.modeling.production import publish_candidate
+                history = load_history(engine, data)
+                result = publish_candidate(history, data, load_train_config(Path("configs/train.yaml")),
+                                           Path("reports/metrics"), args.model_dir)
+                print(result)
+                return
+            if args.command in ("predict", "reconcile", "metrics"):
+                from weather_forecast_mlops.operations import issue_forecast, reconcile, production_metrics
+                if args.command == "predict":
+                    print(issue_forecast(engine, data, args.model_dir))
+                elif args.command == "reconcile":
+                    print(f"Reconciled: {reconcile(engine, data)}")
+                else:
+                    print(production_metrics(engine, data.location))
+                return
             if args.command == "train":
                 from weather_forecast_mlops.modeling.train import run_experiment
 
