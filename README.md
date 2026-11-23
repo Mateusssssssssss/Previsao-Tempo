@@ -125,3 +125,43 @@ e o acesso ao endpoint público segue os [termos da API](https://open-meteo.com/
 [Documentação da API histórica](https://open-meteo.com/en/docs/historical-weather-api) ·
 [Créditos e licença da Open-Meteo](https://open-meteo.com/en/license).
 O código autoral usa a [licença MIT](LICENSE).
+
+## Experimento operacional (em desenvolvimento)
+
+Esta branch adiciona rastreamento MLflow, candidato versionado e promoção manual,
+previsões append-only e reconciliação com ERA5. Execute em ambiente de teste:
+
+```bash
+alembic upgrade head
+weather-forecast candidate
+weather-forecast approve
+weather-forecast incremental
+weather-forecast predict
+weather-forecast reconcile
+weather-forecast metrics
+uvicorn weather_forecast_mlops.api:app --host 127.0.0.1 --port 8000
+```
+
+A previsão deve ser emitida após 09h locais e a ingestão incremental deve
+anteceder o comando predict. O modelo só é aprovado mediante ação humana;
+a API não treina nem carrega artefatos serializados automaticamente.
+Variáveis de tracking: TRACKING_BACKEND=local (padrão) ou dagshub;
+no remoto configurar DAGSHUB_REPO_OWNER, DAGSHUB_REPO_NAME e DAGSHUB_USER_TOKEN
+fora do controle de versão. Nunca carregar .joblib não confiável.
+
+Limitações: a referência é uma reanálise ERA5 obtida posteriormente, não uma
+observação independente nem snapshot point-in-time. A reconciliação registra
+a primeira revisão disponível. Para produção ainda faltam agendamento persistente,
+alertas, versionamento de revisões, política de acesso à API e deployment.
+
+Weather data by Open-Meteo.com — CC BY 4.0.
+
+### Agendamento opcional com Dagster
+
+Para executar o agendamento diário, instale a dependência opcional com
+`python -m pip install -e ".[orchestration]"` e inicie o Dagster no ambiente
+persistente. O job `daily_weather_job` é definido em
+`weather_forecast_mlops.orchestration.definitions`; agenda às 09:15
+no fuso America/Maceio. O daemon do Dagster precisa estar ativo, com
+PostgreSQL, configurações e modelo aprovado disponíveis. Sem daemon, não há
+execução automática. Não exponha a interface do Dagster à internet.

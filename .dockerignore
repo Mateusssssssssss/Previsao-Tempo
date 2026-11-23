@@ -1,0 +1,10 @@
+.git
+.env
+.venv
+.github
+mlruns
+artifacts
+reports
+__pycache__
+.pytest_cache
+*.joblib

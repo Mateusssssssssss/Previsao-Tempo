@@ -180,12 +180,13 @@ def incremental_start(engine: Engine, config: DataConfig, end: date) -> date:
     )
 
 
-def load_history(engine: Engine, config: DataConfig) -> pd.DataFrame:
+def load_history(engine: Engine, config: DataConfig, end: date | None = None) -> pd.DataFrame:
+    end_date = end or config.history_end
     query = (
         select(observations.c.valid_on, *(observations.c[name] for name in UNITS))
         .where(
             *_series_filter(config),
-            observations.c.valid_on.between(config.history_start, config.history_end),
+            observations.c.valid_on.between(config.history_start, end_date),
         )
         .order_by(observations.c.valid_on)
     )
@@ -193,7 +194,7 @@ def load_history(engine: Engine, config: DataConfig) -> pd.DataFrame:
         history = pd.read_sql_query(
             query, connection, parse_dates=["valid_on"], index_col="valid_on"
         )
-    expected = pd.date_range(config.history_start, config.history_end, name="valid_on")
+    expected = pd.date_range(config.history_start, end_date, name="valid_on")
     if not history.index.equals(expected):
         raise ValueError("Histórico incompleto. Execute ou corrija o backfill antes de continuar.")
     return history
