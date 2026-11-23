@@ -35,3 +35,5 @@ jobs:
       - run: python -m ruff check .
       - run: python -m ruff format --check .
       - run: python -m pytest
+      - run: docker build --tag weather-forecast:ci .
+      - run: docker run --rm weather-forecast:ci python -c "from weather_forecast_mlops.api import app; assert app is not None"
