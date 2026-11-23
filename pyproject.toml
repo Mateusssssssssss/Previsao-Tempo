@@ -22,7 +22,7 @@ dependencies = [
     "urllib3==2.5.0",
     "xgboost==3.1.2",
     "mlflow==3.6.0",
-    "dagshub==0.6.3",
+    "dagshub>=0.6,<1",
     "joblib==1.5.2",
     "fastapi==0.121.2",
     "httpx==0.28.1",
@@ -31,6 +31,7 @@ dependencies = [
 
 [project.optional-dependencies]
 dev = ["pytest==8.4.2", "ruff==0.14.5"]
+orchestration = ["dagster>=1.10,<2", "dagster-webserver>=1.10,<2"]
 notebooks = ["jupyterlab==4.4.10", "matplotlib==3.10.7"]
 
 [project.scripts]
