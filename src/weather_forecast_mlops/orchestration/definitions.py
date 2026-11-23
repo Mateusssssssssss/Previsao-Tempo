@@ -26,7 +26,7 @@ def ingest_incremental():
         engine.dispose()
 
 @op
-def issue_prediction():
+def issue_prediction(_ingestion_complete):
     config = load_data_config(Path("configs/data.yaml"))
     engine = database_engine()
     try:
@@ -35,7 +35,7 @@ def issue_prediction():
         engine.dispose()
 
 @op
-def reconcile_and_score():
+def reconcile_and_score(_prediction_complete):
     config = load_data_config(Path("configs/data.yaml"))
     engine = database_engine()
     try:
@@ -46,9 +46,9 @@ def reconcile_and_score():
 
 @job
 def daily_weather_job():
-    ingest_incremental()
-    issue_prediction()
-    reconcile_and_score()
+    ingestion = ingest_incremental()
+    prediction = issue_prediction(ingestion)
+    reconcile_and_score(prediction)
 
 @schedule(job=daily_weather_job, cron_schedule="15 9 * * *", execution_timezone="America/Maceio")
 def daily_weather_schedule(_context):
