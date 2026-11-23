@@ -155,3 +155,13 @@ a primeira revisão disponível. Para produção ainda faltam agendamento persis
 alertas, versionamento de revisões, política de acesso à API e deployment.
 
 Weather data by Open-Meteo.com — CC BY 4.0.
+
+### Agendamento opcional com Dagster
+
+Para executar o agendamento diário, instale a dependência opcional com
+`python -m pip install -e ".[orchestration]"` e inicie o Dagster no ambiente
+persistente. O job `daily_weather_job` é definido em
+`weather_forecast_mlops.orchestration.definitions`; agenda às 09:15
+no fuso America/Maceio. O daemon do Dagster precisa estar ativo, com
+PostgreSQL, configurações e modelo aprovado disponíveis. Sem daemon, não há
+execução automática. Não exponha a interface do Dagster à internet.
