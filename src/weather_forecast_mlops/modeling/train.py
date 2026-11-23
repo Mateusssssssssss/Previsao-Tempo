@@ -1,0 +1,154 @@
+"""Compara dois regressores e avalia apenas o escolhido no teste futuro."""
+
+import json
+import platform
+import shutil
+import subprocess
+from dataclasses import asdict
+from datetime import UTC, datetime
+from hashlib import sha256
+from importlib.metadata import version
+from pathlib import Path
+from uuid import uuid4
+
+import numpy as np
+import pandas as pd
+from sklearn.ensemble import RandomForestRegressor
+from sklearn.metrics import mean_absolute_error, root_mean_squared_error
+from sklearn.model_selection import TimeSeriesSplit
+from sklearn.pipeline import Pipeline
+from xgboost import XGBRegressor
+
+from weather_forecast_mlops.config import DataConfig, TrainConfig
+from weather_forecast_mlops.features import BASELINES, FEATURES, TARGET, build_examples
+
+ESTIMATORS = {"xgboost": XGBRegressor, "random_forest": RandomForestRegressor}
+
+
+def _fit(name: str, train: pd.DataFrame, config: TrainConfig) -> Pipeline:
+    estimator = ESTIMATORS[name](random_state=config.seed, n_jobs=1, **config.models[name])
+    return Pipeline([("regressor", estimator)]).fit(train.loc[:, FEATURES], train[TARGET])
+
+
+def _evaluate(
+    period: str,
+    name: str,
+    fold: int | None,
+    train: pd.DataFrame,
+    actual: pd.DataFrame,
+    predicted: np.ndarray | pd.Series,
+) -> dict:
+    reference = actual[TARGET]
+    return {
+        "period": period,
+        "model": name,
+        "fold": fold,
+        "n": len(actual),
+        "train_start": train.index[0].date(),
+        "train_end": train.index[-1].date(),
+        "start": actual.index[0].date(),
+        "end": actual.index[-1].date(),
+        "mae_c": mean_absolute_error(reference, predicted),
+        "rmse_c": root_mean_squared_error(reference, predicted),
+        "bias_c": float(np.mean(np.asarray(predicted) - reference.to_numpy())),
+    }
+
+
+def _prediction_rows(
+    period: str, name: str, actual: pd.DataFrame, predicted: np.ndarray | pd.Series
+) -> pd.DataFrame:
+    return actual[["issued_at", "feature_cutoff_at", "last_reference_date", TARGET]].assign(
+        period=period,
+        model=name,
+        predicted_c=np.asarray(predicted),
+    )
+
+
+def _git_sha() -> str | None:
+    if shutil.which("git") is None:
+        return None
+    process = subprocess.run(
+        ["git", "rev-parse", "HEAD"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    return process.stdout.strip() if process.returncode == 0 else None
+
+
+def run_experiment(
+    history: pd.DataFrame, data: DataConfig, config: TrainConfig, output: Path
+) -> Path:
+    examples = build_examples(history, data)
+    test_start = pd.Timestamp(config.test_start)
+    test = examples.loc[examples.index >= test_start]
+    gap = data.availability_lag_days + data.horizon_days - 1
+    # O rótulo mais recente do treino precisa estar disponível na primeira emissão do teste.
+    train = examples.loc[examples.index < test_start - pd.Timedelta(days=gap)]
+    required = config.folds * config.validation_days + gap
+    if test.empty or len(train) <= required:
+        raise ValueError(
+            "Histórico insuficiente para as janelas de validação e teste configuradas."
+        )
+
+    validation = train.iloc[-config.folds * config.validation_days :]
+    for period in (validation, test):
+        if period[list(BASELINES.values())].isna().any().any():
+            raise ValueError("As referências exigem histórico anterior à avaliação.")
+
+    metrics = []
+    predictions = []
+    split = TimeSeriesSplit(n_splits=config.folds, test_size=config.validation_days, gap=gap)
+    for fold, (past_indices, future_indices) in enumerate(split.split(train), start=1):
+        past, future = train.iloc[past_indices], train.iloc[future_indices]
+        for name in ESTIMATORS:
+            predicted = _fit(name, past, config).predict(future.loc[:, FEATURES])
+            metrics.append(_evaluate("cv", name, fold, past, future, predicted))
+            predictions.append(_prediction_rows("cv", name, future, predicted))
+        for name, feature in BASELINES.items():
+            metrics.append(_evaluate("cv", name, fold, past, future, future[feature]))
+            predictions.append(_prediction_rows("cv", name, future, future[feature]))
+
+    cv = pd.DataFrame(metrics)
+    summary = cv.groupby("model")["mae_c"].agg(["mean", "std"]).sort_values("mean")
+    champion = min(ESTIMATORS, key=lambda name: (summary.loc[name, "mean"], name))
+    fitted = _fit(champion, train, config)
+    predicted = fitted.predict(test.loc[:, FEATURES])
+    metrics.append(_evaluate("test", champion, None, train, test, predicted))
+    predictions.append(_prediction_rows("test", champion, test, predicted))
+    for name, feature in BASELINES.items():
+        metrics.append(_evaluate("test", name, None, train, test, test[feature]))
+        predictions.append(_prediction_rows("test", name, test, test[feature]))
+
+    manifest = {
+        "evaluated_at": datetime.now(UTC),
+        "git_sha": _git_sha(),
+        "dataset_sha256": sha256(history.to_csv().encode("utf-8")).hexdigest(),
+        "python": platform.python_version(),
+        "versions": {
+            name: version(name) for name in ("pandas", "numpy", "scikit-learn", "xgboost")
+        },
+        "data_config": asdict(data),
+        "train_config": asdict(config),
+        "gap_days": gap,
+        "models": list(ESTIMATORS),
+        "baselines": BASELINES,
+        "features": FEATURES,
+        "target": TARGET,
+        "selection": "lowest mean cross-validation MAE in °C among trained candidates",
+        "selected_candidate": champion,
+        "candidate_beats_both_baselines_cv": bool(
+            summary.loc[champion, "mean"] < summary.loc[list(BASELINES), "mean"].min()
+        ),
+    }
+    all_predictions = pd.concat(predictions)
+    all_predictions["error_c"] = all_predictions["predicted_c"] - all_predictions[TARGET]
+    directory = output / f"{datetime.now(UTC):%Y%m%dT%H%M%SZ}-{uuid4().hex[:8]}"
+    directory.mkdir(parents=True)
+    pd.DataFrame(metrics).to_csv(directory / "metrics.csv", index=False)
+    all_predictions.to_csv(directory / "predictions.csv")
+    (directory / "manifest.json").write_text(
+        json.dumps(manifest, default=str, indent=2) + "\n",
+        encoding="utf-8",
+    )
+    return directory

@@ -1,0 +1,12 @@
+location: aracaju-se-br
+latitude: -10.91
+longitude: -37.07
+timezone: America/Maceio
+endpoint: https://archive-api.open-meteo.com/v1/archive
+product: era5
+history_start: 2020-01-01
+history_end: 2025-12-31
+issue_time: "09:00"
+horizon_days: 1
+availability_lag_days: 6
+refresh_days: 14

@@ -1,0 +1,1 @@
+"""Previsão meteorológica para Aracaju."""

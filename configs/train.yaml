@@ -1,0 +1,14 @@
+test_start: 2025-01-01
+folds: 3
+validation_days: 365
+seed: 42
+models:
+  xgboost:
+    n_estimators: 200
+    max_depth: 3
+    learning_rate: 0.05
+    objective: reg:squarederror
+  random_forest:
+    n_estimators: 200
+    min_samples_leaf: 5
+    max_features: 0.8
