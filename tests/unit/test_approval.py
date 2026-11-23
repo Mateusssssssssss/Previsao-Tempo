@@ -1,6 +1,5 @@
 import hashlib
 import json
-from pathlib import Path
 from weather_forecast_mlops.modeling.production import approve_candidate
 
 def test_explicit_approval_preserves_checksum(tmp_path):
