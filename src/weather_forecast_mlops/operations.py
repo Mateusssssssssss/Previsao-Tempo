@@ -6,13 +6,13 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 
 import pandas as pd
-from sqlalchemy import Column, Date, DateTime, Float, ForeignKey, Integer, MetaData, String, Table, Uuid, UniqueConstraint, func, select
+from sqlalchemy import Column, Date, DateTime, Float, Integer, MetaData, String, Table, Uuid, UniqueConstraint, func, select
 from sqlalchemy.dialects.postgresql import JSONB, insert
 from uuid import uuid4
 
 from weather_forecast_mlops.config import DataConfig
 from weather_forecast_mlops.data.storage import load_history, observations
-from weather_forecast_mlops.features import FEATURES, TARGET, build_examples
+from weather_forecast_mlops.features import FEATURES, build_examples
 from weather_forecast_mlops.modeling.production import load_approved
 
 metadata = MetaData()
