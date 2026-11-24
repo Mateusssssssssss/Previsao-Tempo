@@ -153,7 +153,7 @@ def ingest_window(
     return len(rows)
 
 
-def _series_filter(config: DataConfig) -> tuple:
+def series_filter(config: DataConfig) -> tuple:
     return (
         observations.c.location == config.location,
         observations.c.source == SOURCE,
@@ -168,7 +168,7 @@ def incremental_start(engine: Engine, config: DataConfig, end: date) -> date:
     with engine.connect() as connection:
         last_day = connection.scalar(
             select(func.max(observations.c.valid_on)).where(
-                *_series_filter(config),
+                *series_filter(config),
                 observations.c.valid_on <= end,
             )
         )
@@ -184,7 +184,7 @@ def load_history(engine: Engine, config: DataConfig) -> pd.DataFrame:
     query = (
         select(observations.c.valid_on, *(observations.c[name] for name in UNITS))
         .where(
-            *_series_filter(config),
+            *series_filter(config),
             observations.c.valid_on.between(config.history_start, config.history_end),
         )
         .order_by(observations.c.valid_on)

@@ -13,13 +13,15 @@ ERA5 fornecida pela Open-Meteo, uma estimativa meteorológica em grade.
 | `src/weather_forecast_mlops/data/` | Cliente Open-Meteo, validação da série e persistência no PostgreSQL |
 | `src/weather_forecast_mlops/features/` | Agregados defasados e calendário |
 | `src/weather_forecast_mlops/modeling/` | Backtesting, seleção e teste final |
-| `alembic/` | Migração explícita do histórico diário e das tentativas de ingestão |
+| `src/weather_forecast_mlops/api/` | FastAPI para emissão e consulta de previsões |
+| `alembic/` | Migrações do histórico diário, das ingestões e das previsões emitidas |
+| `Dockerfile` e `compose.yaml` | Imagem da API, PostgreSQL e comandos de preparação do ambiente |
 | `notebooks/` | Exploração, treinamento sob demanda, métricas e análise de erros |
 | `tests/` e `.github/workflows/ci.yml` | Testes com dados sintéticos e PostgreSQL isolado |
 
-A base disponível cobre ingestão, modelagem e avaliação retrospectiva. O guia
-descreve as etapas de MLflow/DagsHub, publicação de previsões, Dagster, FastAPI,
-CD e monitoramento.
+O treinamento exporta o pipeline selecionado. A API serve a versão indicada no
+ambiente e guarda no PostgreSQL o histórico de emissões. MLflow/DagsHub, Dagster,
+CD e monitoramento fazem parte das etapas previstas no guia.
 
 ## Execução local
 
@@ -28,7 +30,7 @@ Na raiz do projeto, com Python 3.12 e Docker disponíveis:
 ```powershell
 python -m venv .venv
 .\.venv\Scripts\Activate.ps1
-python -m pip install -e ".[dev,notebooks]"
+python -m pip install -e ".[dev,api,notebooks]"
 Copy-Item .env.example .env
 docker compose up -d --wait postgres
 alembic upgrade head
@@ -47,6 +49,90 @@ O backfill padrão cobre 2020 a 2025. É possível reparar uma janela com
 Cada lote é transacional. O histórico preserva uma linha por local, fonte,
 produto e dia, registra revisões de valores e mantém a trilha das tentativas.
 A carga consulta a API pública, com retentativas limitadas para falhas transitórias.
+
+## API de previsão
+
+Para preparar uma instalação usando apenas Docker, execute na raiz do projeto
+com um `.env` local criado a partir de `.env.example`. O serviço `tools`
+executa as migrações sob demanda. O volume do PostgreSQL preserva o histórico.
+
+```powershell
+docker compose run --rm --build tools
+docker compose up -d --no-build api
+```
+
+Em um banco novo, execute `docker compose run --rm tools weather-forecast backfill`
+para carregar o histórico da Open-Meteo. Use `docker compose run --rm tools weather-forecast train`
+para gerar uma execução em `reports/metrics/` e
+`docker compose run --rm tools weather-forecast incremental` para atualizar as
+observações. A API monta os relatórios para leitura.
+
+No Linux, crie `reports/metrics` como seu usuário antes de subir o Compose
+(`mkdir -p reports/metrics`). Para gravar o treino com o proprietário do
+diretório, use `docker compose run --rm --user "$(id -u):$(id -g)" tools weather-forecast train`.
+O serviço da API roda com UID 10001. O Compose local usa as credenciais do banco
+de desenvolvimento por padrão. Para uma conta dedicada com permissões mínimas,
+configure `API_DB_USER` e `API_DB_PASSWORD`, conceda leitura nas cinco tabelas
+de ingestão e previsão e inserção em `model_versions`, `feature_snapshots` e
+`model_predictions`. A conta de migração precisa ser proprietária das tabelas.
+
+A documentação interativa fica em [Swagger UI](http://127.0.0.1:8000/docs)
+quando a API está em execução. O fuso, a localização e a janela de disponibilidade
+vêm de `configs/data.yaml`. Para usar outra configuração compatível no Compose,
+salve-a em `configs/`, defina `WEATHER_DATA_CONFIG` com o caminho e use o
+mesmo arquivo no CLI com `weather-forecast --data-config <caminho> train`.
+
+| Método e rota | Uso |
+| --- | --- |
+| `GET /health` | Verifica se o processo HTTP responde. |
+| `GET /ready` | Retorna 200 quando a versão selecionada está carregada e o esquema do PostgreSQL está acessível. |
+| `GET /v1/model` | Identifica o modelo carregado, o hash do conjunto de dados do experimento e as features. |
+| `POST /v1/forecasts` | Emite a máxima de amanhã em °C a partir do histórico elegível. |
+| `GET /v1/forecasts?target_date=AAAA-MM-DD` | Lista as previsões emitidas para a data. |
+| `GET /v1/forecasts/{prediction_id}` | Recupera a emissão original pelo UUID. |
+
+### Revisão e ativação de uma versão
+
+1. Execute `weather-forecast train` com o banco que contém o histórico da
+   Open-Meteo. O comando mostra a pasta da execução. Examine `metrics.csv`,
+   `predictions.csv` e `manifest.json`, ou abra o notebook de métricas indicando
+   a pasta em `WEATHER_REPORT_RUN`.
+2. Quando aprovar uma execução, preencha no `.env` o caminho
+   `MODEL_PATH=reports/metrics/<execução>/model.joblib` e copie o valor
+   de `model_sha256` do manifesto para `MODEL_VERSION`. Use apenas um arquivo
+   gerado por um treinamento confiável. A API confere os bytes do arquivo,
+   as versões das bibliotecas e o contrato meteorológico na inicialização.
+3. Suba ou recrie o serviço com `docker compose up -d --build api`.
+   Para executar no ambiente virtual, use
+   `python -m uvicorn weather_forecast_mlops.api.main:app --host 127.0.0.1 --port 8000`
+   na raiz do repositório. Para voltar a uma versão anterior, restaure seu
+   caminho e hash no `.env` e recrie o serviço.
+
+Com `MODEL_PATH` e `MODEL_VERSION` vazios, `/health` continua disponível,
+o histórico pode ser consultado após a migração e `/ready` retorna **503**.
+O treino gera um candidato para revisão a cada execução. A seleção para a API é manual.
+
+### Emissão e consulta pelo PowerShell
+
+```powershell
+$base = 'http://127.0.0.1:8000'
+$amanha = python -c "from datetime import datetime, timedelta; from zoneinfo import ZoneInfo; print(datetime.now(ZoneInfo('America/Maceio')).date() + timedelta(days=1))"
+$previsao = Invoke-RestMethod -Method Post -Uri "$base/v1/forecasts" `
+    -ContentType 'application/json' -Body (@{target_date=$amanha} | ConvertTo-Json)
+Invoke-RestMethod "$base/v1/forecasts/$($previsao.prediction_id)"
+```
+
+A emissão abre às **09h de Aracaju**. `issued_at` registra a emissão efetiva e
+`feature_cutoff_at` fixa o corte às 09h. A carga dos oito dias de referência
+precisa estar concluída até o corte, inclusive o último dia elegível (D−6).
+Uma nova edição do dado recebida após o corte torna aquela linha inelegível.
+Mantenha a coleta incremental em dia antes de emitir a previsão.
+
+A primeira emissão retorna **201** e o cabeçalho `Location`. Repetições com o
+mesmo local, data e versão retornam **200** e o mesmo UUID. O PostgreSQL guarda
+o valor, as features, seu hash e o vínculo com a versão. A API retorna **409**
+quando a data, o horário ou a disponibilidade dos dados impede a emissão,
+**422** para entradas inválidas e **404** ao consultar um UUID inexistente.
 
 ## Protocolo inicial
 
@@ -72,7 +158,9 @@ A carga consulta a API pública, com retentativas limitadas para falhas transit�
 
 Cada execução gera uma pasta em `reports/metrics/` com métricas por janela,
 previsões retrospectivas e um manifesto com parâmetros, versões, cortes e hash
-do dataset. O candidato selecionado é um resultado do experimento.
+do dataset. O arquivo `model.joblib` contém o pipeline reajustado que produziu as
+previsões do teste. Seu SHA-256 consta em `manifest.json`, na chave `model_sha256`.
+Os relatórios gerados antes da implementação da API contêm apenas as saídas retrospectivas.
 
 ### Primeira execução com ERA5
 
@@ -94,6 +182,9 @@ contra a reanálise ERA5. A execução local está em
 
 Abra a interface com `.venv\Scripts\jupyter-lab.exe` no Windows ou `jupyter lab`
 no Linux/macOS após carregar o histórico e executar `weather-forecast train`.
+Use o kernel Python da `.venv`. O EDA e o treinamento leem o `.env` da raiz do
+repositório mesmo quando o Jupyter inicia em `notebooks/`. Para reabrir o EDA,
+mantenha em execução o PostgreSQL indicado em `DATABASE_URL`.
 
 - [01 — Exploração](notebooks/01_eda.ipynb) lê o PostgreSQL e examina o histórico de desenvolvimento.
 - [02 — Treinamento](notebooks/02_model_training.ipynb) explica o desenho e permite disparar o experimento explicitamente.

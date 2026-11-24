@@ -10,6 +10,7 @@ readme = "README.md"
 requires-python = ">=3.12,<3.13"
 dependencies = [
     "alembic==1.17.2",
+    "joblib==1.6.0",
     "numpy==2.2.6",
     "pandas==2.3.3",
     "psycopg[binary]==3.2.12",
@@ -20,11 +21,13 @@ dependencies = [
     "sqlalchemy==2.0.44",
     "tzdata==2025.2",
     "urllib3==2.5.0",
-    "xgboost==3.1.2",
+    "xgboost-cpu==3.1.2; sys_platform == 'linux'",
+    "xgboost==3.1.2; sys_platform != 'linux'",
 ]
 
 [project.optional-dependencies]
-dev = ["pytest==8.4.2", "ruff==0.14.5"]
+api = ["fastapi==0.165.0", "pydantic==2.14.3", "uvicorn==0.54.0"]
+dev = ["httpx2==2.16.2", "pytest==8.4.2", "ruff==0.14.5"]
 notebooks = ["jupyterlab==4.4.10", "matplotlib==3.10.7"]
 
 [project.scripts]

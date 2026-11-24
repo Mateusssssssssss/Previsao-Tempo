@@ -10,6 +10,7 @@ from zoneinfo import ZoneInfo
 import yaml
 from dotenv import load_dotenv
 from sqlalchemy import Engine, create_engine
+from sqlalchemy.engine import make_url
 
 
 @dataclass(frozen=True)
@@ -62,9 +63,34 @@ def load_train_config(path: Path) -> TrainConfig:
     return TrainConfig(**yaml.safe_load(path.read_text(encoding="utf-8")))
 
 
-def database_engine() -> Engine:
-    load_dotenv(Path.cwd() / ".env")
+def project_root() -> Path:
+    """Encontra o checkout a partir do diretório de trabalho do kernel."""
+    current = Path.cwd()
+    for directory in (current, *current.parents):
+        if (directory / "pyproject.toml").is_file() and (
+            directory / "configs/data.yaml"
+        ).is_file():
+            return directory
+    raise FileNotFoundError("Abra o notebook dentro do repositório Previsao-Tempo.")
+
+
+def database_engine(
+    *, env_file: Path | None = None, request_timeout_seconds: int | None = None
+) -> Engine:
+    load_dotenv(env_file if env_file is not None else Path.cwd() / ".env")
     url = os.getenv("DATABASE_URL")
     if not url:
         raise RuntimeError("Defina DATABASE_URL no ambiente ou no arquivo .env.")
-    return create_engine(url, pool_pre_ping=True, hide_parameters=True)
+    options = {}
+    if request_timeout_seconds is not None:
+        if request_timeout_seconds < 2:
+            raise ValueError("O timeout de conexão do PostgreSQL deve ser de pelo menos 2 s.")
+        existing_options = make_url(url).normalized_query.get("options", ())
+        options["pool_timeout"] = request_timeout_seconds
+        options["connect_args"] = {
+            "connect_timeout": request_timeout_seconds,
+            "options": " ".join(
+                (*existing_options, f"-cstatement_timeout={request_timeout_seconds * 1000}")
+            ),
+        }
+    return create_engine(url, pool_pre_ping=True, hide_parameters=True, **options)

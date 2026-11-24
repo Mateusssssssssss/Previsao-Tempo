@@ -7,7 +7,6 @@ import subprocess
 from dataclasses import asdict
 from datetime import UTC, datetime
 from hashlib import sha256
-from importlib.metadata import version
 from pathlib import Path
 from uuid import uuid4
 
@@ -21,6 +20,7 @@ from xgboost import XGBRegressor
 
 from weather_forecast_mlops.config import DataConfig, TrainConfig
 from weather_forecast_mlops.features import BASELINES, FEATURES, TARGET, build_examples
+from weather_forecast_mlops.modeling.artifact import model_library_versions, save_model
 
 ESTIMATORS = {"xgboost": XGBRegressor, "random_forest": RandomForestRegressor}
 
@@ -125,9 +125,7 @@ def run_experiment(
         "git_sha": _git_sha(),
         "dataset_sha256": sha256(history.to_csv().encode("utf-8")).hexdigest(),
         "python": platform.python_version(),
-        "versions": {
-            name: version(name) for name in ("pandas", "numpy", "scikit-learn", "xgboost")
-        },
+        "versions": model_library_versions(),
         "data_config": asdict(data),
         "train_config": asdict(config),
         "gap_days": gap,
@@ -145,6 +143,13 @@ def run_experiment(
     all_predictions["error_c"] = all_predictions["predicted_c"] - all_predictions[TARGET]
     directory = output / f"{datetime.now(UTC):%Y%m%dT%H%M%SZ}-{uuid4().hex[:8]}"
     directory.mkdir(parents=True)
+    model_path = directory / "model.joblib"
+    manifest["model_file"] = model_path.name
+    manifest["model_sha256"] = save_model(
+        model_path, fitted, champion, manifest["dataset_sha256"], data
+    )
+    manifest["model_train_start"] = train.index[0].date()
+    manifest["model_train_end"] = train.index[-1].date()
     pd.DataFrame(metrics).to_csv(directory / "metrics.csv", index=False)
     all_predictions.to_csv(directory / "predictions.csv")
     (directory / "manifest.json").write_text(

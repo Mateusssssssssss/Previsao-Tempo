@@ -7,6 +7,7 @@ import pytest
 
 from weather_forecast_mlops.config import TrainConfig
 from weather_forecast_mlops.features import FEATURES, TARGET, build_examples
+from weather_forecast_mlops.modeling.artifact import load_model
 from weather_forecast_mlops.modeling.train import run_experiment
 
 
@@ -61,3 +62,11 @@ def test_only_cv_winner_reaches_future_test(series, data_config, tmp_path):
     assert first_fold.nunique() == 2
     assert cv.end.max() < test.start.min()
     assert (metrics.start - metrics.train_end == pd.Timedelta(days=7)).all()
+
+    artifact = load_model(output / manifest["model_file"], manifest["model_sha256"], data_config)
+    saved = pd.read_csv(output / "predictions.csv", parse_dates=["target_date"])
+    frozen = saved[(saved.period == "test") & (saved.model == artifact.name)]
+    examples = build_examples(series, data_config)
+    predictions = artifact.pipeline.predict(examples.loc[frozen.target_date, FEATURES])
+    assert artifact.dataset_hash == manifest["dataset_sha256"]
+    np.testing.assert_allclose(predictions, frozen.predicted_c, rtol=1e-7)

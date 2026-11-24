@@ -2,7 +2,7 @@
 
 from alembic import context
 from weather_forecast_mlops.config import database_engine
-from weather_forecast_mlops.data.storage import metadata
+from weather_forecast_mlops.data.forecasts import metadata
 
 
 def run_migrations() -> None:

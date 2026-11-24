@@ -1,0 +1,32 @@
+FROM python:3.12.12-slim-bookworm AS base
+
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    PATH="/opt/venv/bin:$PATH"
+
+FROM base AS builder
+WORKDIR /build
+COPY pyproject.toml README.md LICENSE ./
+COPY src/ src/
+RUN python -m venv /opt/venv \
+    && /opt/venv/bin/pip install --no-cache-dir ".[api]" \
+    && /opt/venv/bin/pip check
+
+FROM base AS runtime
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends libgomp1 \
+    && rm -rf /var/lib/apt/lists/* \
+    && groupadd --gid 10001 weather \
+    && useradd --uid 10001 --gid weather --no-create-home --shell /usr/sbin/nologin weather
+
+WORKDIR /app
+COPY --from=builder /opt/venv /opt/venv
+COPY configs/ configs/
+COPY alembic.ini ./
+COPY alembic/ alembic/
+RUN install -d -o weather -g weather /app/reports/metrics
+USER weather
+EXPOSE 8000
+HEALTHCHECK --interval=15s --timeout=4s --start-period=15s --retries=3 \
+    CMD ["python", "-c", "from urllib.request import urlopen; urlopen('http://127.0.0.1:8000/health', timeout=3).close()"]
+CMD ["uvicorn", "weather_forecast_mlops.api.main:app", "--host", "0.0.0.0", "--port", "8000"]

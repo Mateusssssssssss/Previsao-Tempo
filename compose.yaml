@@ -1,3 +1,20 @@
+x-weather-service: &weather-service
+  build: .
+  image: weather-forecast-mlops:local
+  pull_policy: never
+  depends_on:
+    postgres:
+      condition: service_healthy
+  security_opt:
+    - no-new-privileges:true
+  cap_drop:
+    - ALL
+
+x-database: &database
+  DATABASE_URL: postgresql+psycopg://postgres:5432
+  PGDATABASE: ${POSTGRES_DB:-weather}
+  PGCONNECT_TIMEOUT: "4"
+
 services:
   postgres:
     image: postgres:17.7
@@ -10,10 +27,42 @@ services:
     volumes:
       - postgres_data:/var/lib/postgresql/data
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U $$POSTGRES_USER -d $$POSTGRES_DB"]
+      test: ["CMD-SHELL", "pg_isready -U \"$$POSTGRES_USER\" -d \"$$POSTGRES_DB\""]
       interval: 5s
       timeout: 3s
       retries: 10
+
+  tools:
+    <<: *weather-service
+    profiles: [tools]
+    command: ["alembic", "upgrade", "head"]
+    environment:
+      <<: *database
+      PGUSER: ${POSTGRES_USER:-weather}
+      PGPASSWORD: ${POSTGRES_PASSWORD:?configure o arquivo .env}
+    volumes:
+      - ./configs:/app/configs:ro
+      - ./reports/metrics:/app/reports/metrics
+    healthcheck:
+      disable: true
+
+  api:
+    <<: *weather-service
+    environment:
+      <<: *database
+      PGUSER: ${API_DB_USER:-${POSTGRES_USER:-weather}}
+      PGPASSWORD: ${API_DB_PASSWORD:-${POSTGRES_PASSWORD:?configure o arquivo .env}}
+      MODEL_PATH: ${MODEL_PATH:-}
+      MODEL_VERSION: ${MODEL_VERSION:-}
+      WEATHER_DATA_CONFIG: ${WEATHER_DATA_CONFIG:-configs/data.yaml}
+    ports:
+      - "127.0.0.1:${API_PORT:-8000}:8000"
+    volumes:
+      - ./configs:/app/configs:ro
+      - ./reports/metrics:/app/reports/metrics:ro
+    read_only: true
+    tmpfs:
+      - /tmp
 
 volumes:
   postgres_data:
