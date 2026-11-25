@@ -17,6 +17,7 @@ from weather_forecast_mlops.tracking import load_registered_model
 
 @pytest.fixture
 def series():
+    """Gera uma série diária sintética com histórico suficiente para os baselines."""
     days = pd.date_range("2020-01-01", periods=550)
     maximum = 28 + np.sin(np.arange(len(days)) / 9)
     return pd.DataFrame(
@@ -26,6 +27,7 @@ def series():
 
 
 def test_future_values_cannot_change_inputs(series, data_config):
+    """Demonstra que alterar dados posteriores ao corte preserva as features da previsão."""
     date_to_predict = pd.Timestamp("2020-03-01")
     original = build_examples(series, data_config).loc[date_to_predict]
     cutoff_day = original["last_reference_date"]
@@ -42,6 +44,7 @@ def test_future_values_cannot_change_inputs(series, data_config):
 
 
 def test_missing_days_raise_instead_of_shifting_across_gap(series, data_config):
+    """Confere que a construção das features rejeita datas faltantes."""
     with pytest.raises(ValueError, match="série diária contínua"):
         build_examples(series.drop(series.index[8]), data_config)
 
@@ -49,6 +52,7 @@ def test_missing_days_raise_instead_of_shifting_across_gap(series, data_config):
 def test_xgboost_is_registered_and_served(
     series, data_config, tmp_path, local_registry, monkeypatch
 ):
+    """Confere o XGBoost no teste reservado e a equivalência após carregar a versão registrada."""
     config = TrainConfig(
         test_start=date(2021, 5, 1),
         folds=3,

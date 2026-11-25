@@ -27,6 +27,7 @@ ESTIMATORS = {"xgboost": XGBRegressor, "random_forest": RandomForestRegressor}
 
 
 def _fit(name: str, train: pd.DataFrame, config: TrainConfig) -> Pipeline:
+    """Cria e ajusta o pipeline de um candidato com suas features, alvo e parâmetros."""
     estimator = ESTIMATORS[name](random_state=config.seed, n_jobs=1, **config.models[name])
     return Pipeline([("regressor", estimator)]).fit(train.loc[:, FEATURES], train[TARGET])
 
@@ -39,6 +40,10 @@ def _evaluate(
     actual: pd.DataFrame,
     predicted: np.ndarray | pd.Series,
 ) -> dict:
+    """Calcula MAE, RMSE e viés em °C e registra as datas e o tamanho da amostra.
+
+    O viés é previsão menos referência. Um valor positivo indica superestimação média.
+    """
     reference = actual[TARGET]
     return {
         "period": period,
@@ -58,6 +63,7 @@ def _evaluate(
 def _prediction_rows(
     period: str, name: str, actual: pd.DataFrame, predicted: np.ndarray | pd.Series
 ) -> pd.DataFrame:
+    """Enriquece as previsões diárias com referência, origem temporal e identificação do modelo."""
     return actual[["issued_at", "feature_cutoff_at", "last_reference_date", TARGET]].assign(
         period=period,
         model=name,
@@ -66,6 +72,7 @@ def _prediction_rows(
 
 
 def _git_sha() -> str | None:
+    """Retorna o SHA do commit local se o Git e o checkout estiverem disponíveis."""
     if shutil.which("git") is None:
         return None
     process = subprocess.run(
@@ -80,6 +87,11 @@ def _git_sha() -> str | None:
 def run_experiment(
     history: pd.DataFrame, data: DataConfig, config: TrainConfig, output: Path
 ) -> Path:
+    """Compara receitas no passado, avalia o XGBoost no teste reservado e registra o modelo.
+
+    Recebe a série diária e as configurações de dados e treino. Retorna a pasta
+    com métricas, previsões, manifesto, pipeline e recibo do MLflow.
+    """
     examples = build_examples(history, data)
     test_start = pd.Timestamp(config.test_start)
     test = examples.loc[examples.index >= test_start]
@@ -99,6 +111,7 @@ def run_experiment(
 
     metrics = []
     predictions = []
+    # Cada fold amplia o passado disponível e preserva o intervalo até a validação.
     split = TimeSeriesSplit(n_splits=config.folds, test_size=config.validation_days, gap=gap)
     for fold, (past_indices, future_indices) in enumerate(split.split(train), start=1):
         past, future = train.iloc[past_indices], train.iloc[future_indices]
@@ -112,6 +125,7 @@ def run_experiment(
 
     cv = pd.DataFrame(metrics)
     summary = cv.groupby("model")["mae_c"].agg(["mean", "std"]).sort_values("mean")
+    # O XGBoost é a versão escolhida para publicação. O Random Forest segue como comparação.
     champion = "xgboost"
     fitted = _fit(champion, train, config)
     predicted = fitted.predict(test.loc[:, FEATURES])
@@ -157,5 +171,6 @@ def run_experiment(
         json.dumps(manifest, default=str, indent=2) + "\n",
         encoding="utf-8",
     )
+    # Salva os arquivos antes de publicar para permitir repetir o registro sem retreinar.
     register_report(directory, data)
     return directory

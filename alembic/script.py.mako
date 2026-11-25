@@ -11,8 +11,10 @@ depends_on = ${repr(depends_on)}
 
 
 def upgrade() -> None:
+    """Aplica as mudanças de esquema desta revisão."""
     ${upgrades if upgrades else "pass"}
 
 
 def downgrade() -> None:
+    """Desfaz as mudanças de esquema desta revisão."""
     ${downgrades if downgrades else "pass"}

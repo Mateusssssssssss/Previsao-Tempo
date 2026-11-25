@@ -19,13 +19,21 @@ FEATURES = (
 
 
 def build_examples(history: pd.DataFrame, config: DataConfig) -> pd.DataFrame:
-    """Indexa exemplos pela data alvo e desloca agregados para o último dia elegível."""
+    """Monta exemplos diários indexados pela data da máxima que será prevista.
+
+    As defasagens combinam o horizonte de previsão com o atraso de publicação
+    da ERA5. As janelas móveis terminam no último dia elegível. A saída inclui
+    as features do modelo, as referências simples e os horários de emissão e corte.
+    """
     if history.empty or not history.index.equals(
         pd.date_range(history.index[0], periods=len(history), name=history.index.name)
     ):
         raise ValueError("As features exigem uma série diária contínua em ordem crescente.")
+    # O índice é a data alvo. Para chegar ao último dado conhecido, recua até a
+    # emissão e depois aplica o atraso de publicação da reanálise.
     lag = config.availability_lag_days + config.horizon_days
     maximum = history[TARGET]
+    # Seno e cosseno aproximam datas vizinhas na virada do ano.
     annual_angle = 2 * np.pi * (history.index.dayofyear - 1) / 365.2425
     issue_days = history.index - pd.Timedelta(days=config.horizon_days)
     issue_clock = pd.Timedelta(

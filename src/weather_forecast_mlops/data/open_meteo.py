@@ -17,6 +17,8 @@ UNITS = {"temperature_2m_max": "°C", "temperature_2m_min": "°C", "precipitatio
 
 @dataclass(frozen=True)
 class Observation:
+    """Representa um dia local com máxima e mínima em °C e precipitação acumulada em mm."""
+
     valid_on: date
     temperature_2m_max: float
     temperature_2m_min: float
@@ -24,6 +26,7 @@ class Observation:
 
 
 def request_parameters(config: DataConfig, start: date, end: date) -> dict[str, str | float]:
+    """Monta os parâmetros da API histórica para a região, o produto e o intervalo inclusivo."""
     return {
         "latitude": config.latitude,
         "longitude": config.longitude,
@@ -38,6 +41,7 @@ def request_parameters(config: DataConfig, start: date, end: date) -> dict[str, 
 
 
 def weather_session() -> Session:
+    """Cria uma sessão HTTP que repete GET após respostas transitórias, com espera crescente."""
     session = Session()
     retry = Retry(
         total=3,
@@ -51,6 +55,11 @@ def weather_session() -> Session:
 
 
 def parse_daily(payload: Any, config: DataConfig, start: date, end: date) -> list[Observation]:
+    """Transforma o JSON da Open-Meteo em observações diárias validadas.
+
+    Confere fuso, unidades, continuidade e quantidade de valores. Rejeita dias
+    com valores ausentes, não finitos ou fora dos limites aceitos.
+    """
     if not isinstance(payload, dict) or payload.get("timezone") != config.timezone:
         raise ValueError("A resposta da Open-Meteo não contém o fuso solicitado.")
     units, daily = payload.get("daily_units"), payload.get("daily")
@@ -81,6 +90,7 @@ def parse_daily(payload: Any, config: DataConfig, start: date, end: date) -> lis
 
 
 def fetch_daily(session: Session, config: DataConfig, start: date, end: date) -> list[Observation]:
+    """Consulta o endpoint com timeouts e devolve o lote somente após validar a resposta."""
     response = session.get(
         config.endpoint, params=request_parameters(config, start, end), timeout=(5, 45)
     )

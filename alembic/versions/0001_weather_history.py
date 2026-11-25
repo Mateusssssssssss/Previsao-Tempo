@@ -12,6 +12,7 @@ depends_on = None
 
 
 def upgrade() -> None:
+    """Cria o histórico meteorológico e as tabelas de auditoria da coleta."""
     op.create_table(
         "ingestion_runs",
         sa.Column("id", sa.Uuid, primary_key=True),
@@ -50,5 +51,6 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
+    """Remove o histórico meteorológico antes de remover a tabela das coletas."""
     op.drop_table("weather_observations")
     op.drop_table("ingestion_runs")

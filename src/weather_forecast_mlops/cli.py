@@ -14,6 +14,11 @@ from weather_forecast_mlops.data.storage import incremental_start, ingest_window
 
 
 def main() -> None:
+    """Despacha os comandos de coleta, treino e registro de um pacote já existente.
+
+    A coleta percorre lotes de até 366 dias e respeita o atraso da fonte. O registro
+    de uma execução anterior usa seus arquivos locais, sem precisar consultar o banco.
+    """
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--data-config", type=Path, default=Path("configs/data.yaml"))
     commands = parser.add_subparsers(dest="command", required=True)

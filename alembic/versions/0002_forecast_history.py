@@ -12,6 +12,10 @@ depends_on = None
 
 
 def upgrade() -> None:
+    """Cria o histórico de previsões, suas entradas e as versões de modelo.
+
+    Instala gatilhos para proteger a proveniência e a imutabilidade das emissões.
+    """
     op.create_table(
         "model_versions",
         sa.Column("version", sa.String(64), primary_key=True),
@@ -68,6 +72,7 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
+    """Remove as tabelas na ordem das dependências e descarta a função dos gatilhos."""
     op.drop_table("model_predictions")
     op.drop_table("feature_snapshots")
     op.drop_table("model_versions")

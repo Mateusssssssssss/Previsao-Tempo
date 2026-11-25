@@ -1,3 +1,4 @@
+# API e ferramentas compartilham a imagem e aguardam o PostgreSQL ficar disponível.
 x-weather-service: &weather-service
   build: .
   image: weather-forecast-mlops:local
@@ -38,6 +39,7 @@ services:
       timeout: 3s
       retries: 10
 
+  # Serviço sob demanda para migrações, coleta, treino e registro.
   tools:
     <<: *weather-service
     profiles: [tools]
@@ -55,6 +57,7 @@ services:
     healthcheck:
       disable: true
 
+  # Fixa a versão por ambiente e usa /tmp para baixar o artefato do MLflow.
   api:
     <<: *weather-service
     environment:

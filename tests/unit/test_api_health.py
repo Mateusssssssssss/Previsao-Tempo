@@ -7,6 +7,7 @@ from weather_forecast_mlops.api import main
 
 
 def test_liveness_and_docs_work_with_unavailable_dependencies(monkeypatch):
+    """Confirma atividade e documentação HTTP quando banco e modelo estão indisponíveis."""
     monkeypatch.setenv("MLFLOW_MODEL_VERSION", "")
     monkeypatch.setattr(main, "database_engine", Mock(side_effect=RuntimeError("internal detail")))
 
@@ -23,6 +24,7 @@ def test_liveness_and_docs_work_with_unavailable_dependencies(monkeypatch):
 
 
 def test_serving_requires_remote_registry(monkeypatch):
+    """Exige DagsHub e credenciais ao configurar o backend da API."""
     from weather_forecast_mlops.tracking import configure_tracking
 
     monkeypatch.setenv("TRACKING_BACKEND", "local")
@@ -35,6 +37,7 @@ def test_serving_requires_remote_registry(monkeypatch):
 
 
 def test_tracking_targets_the_configured_dagshub(monkeypatch):
+    """Confere que tracking e registro apontam para o mesmo repositório DagsHub."""
     import mlflow
 
     from weather_forecast_mlops.tracking import configure_tracking

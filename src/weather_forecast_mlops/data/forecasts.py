@@ -18,6 +18,7 @@ from sqlalchemy.dialects.postgresql import JSONB
 
 from weather_forecast_mlops.data.storage import metadata
 
+# Vincula o identificador da emissão ao artefato registrado e ao conjunto de treino.
 model_versions = Table(
     "model_versions",
     metadata,
@@ -30,6 +31,7 @@ model_versions = Table(
     Column("model_sha256", String(64)),
 )
 
+# Preserva os valores recebidos pelo modelo no instante da previsão.
 feature_snapshots = Table(
     "feature_snapshots",
     metadata,
@@ -40,6 +42,7 @@ feature_snapshots = Table(
     Column("snapshot_hash", String(64), nullable=False),
 )
 
+# A combinação de local, data e versão distingue emissões e dá suporte a tentativas repetidas.
 model_predictions = Table(
     "model_predictions",
     metadata,

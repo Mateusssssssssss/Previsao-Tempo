@@ -15,6 +15,8 @@ from sqlalchemy.engine import make_url
 
 @dataclass(frozen=True)
 class DataConfig:
+    """Agrupa a origem do histórico, a localização e as regras de horário da previsão."""
+
     location: str
     latitude: float
     longitude: float
@@ -29,6 +31,7 @@ class DataConfig:
     refresh_days: int
 
     def __post_init__(self) -> None:
+        """Valida fuso, coordenadas, datas e limites do horizonte e do atraso de publicação."""
         ZoneInfo(self.timezone)
         if not (-90 <= self.latitude <= 90 and -180 <= self.longitude <= 180):
             raise ValueError("Coordenadas inválidas.")
@@ -40,6 +43,8 @@ class DataConfig:
 
 @dataclass(frozen=True)
 class TrainConfig:
+    """Define o corte do teste, as janelas temporais e os parâmetros dos regressores."""
+
     test_start: date
     folds: int
     validation_days: int
@@ -47,6 +52,7 @@ class TrainConfig:
     models: dict[str, dict[str, Any]]
 
     def __post_init__(self) -> None:
+        """Exige pelo menos duas janelas válidas e uma receita para cada regressor comparado."""
         if self.folds < 2 or self.validation_days < 1:
             raise ValueError("Configure pelo menos dois folds temporais com janela positiva.")
         if set(self.models) != {"xgboost", "random_forest"}:
@@ -54,12 +60,14 @@ class TrainConfig:
 
 
 def load_data_config(path: Path) -> DataConfig:
+    """Lê o YAML de dados, converte o horário ISO e retorna a configuração validada."""
     values = yaml.safe_load(path.read_text(encoding="utf-8"))
     values["issue_time"] = time.fromisoformat(values["issue_time"])
     return DataConfig(**values)
 
 
 def load_train_config(path: Path) -> TrainConfig:
+    """Lê o YAML de treino e valida os campos ao construir a configuração."""
     return TrainConfig(**yaml.safe_load(path.read_text(encoding="utf-8")))
 
 
@@ -77,6 +85,11 @@ def project_root() -> Path:
 def database_engine(
     *, env_file: Path | None = None, request_timeout_seconds: int | None = None
 ) -> Engine:
+    """Cria o pool PostgreSQL usando DATABASE_URL e aplica timeouts opcionais.
+
+    As variáveis do processo prevalecem sobre o .env. Quando há timeout de
+    requisição, limita a espera por uma conexão e a duração de cada instrução SQL.
+    """
     load_dotenv(env_file if env_file is not None else Path.cwd() / ".env")
     url = os.getenv("DATABASE_URL")
     if not url:
