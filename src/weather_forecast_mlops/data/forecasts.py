@@ -13,6 +13,7 @@ from sqlalchemy import (
     Text,
     UniqueConstraint,
     Uuid,
+    func,
 )
 from sqlalchemy.dialects.postgresql import JSONB
 
@@ -24,6 +25,22 @@ model_versions = Table(
     Column("version", String(64), primary_key=True),
     Column("name", Text, nullable=False),
     Column("dataset_hash", String(64), nullable=False),
+)
+
+model_registrations = Table(
+    "model_registrations",
+    metadata,
+    Column("tracking_uri", Text, primary_key=True),
+    Column("model_uri", Text, primary_key=True),
+    Column(
+        "model_version",
+        String(64),
+        ForeignKey(model_versions.c.version),
+        nullable=False,
+        index=True,
+    ),
+    Column("mlflow_run_id", Text, nullable=False),
+    Column("verified_at", DateTime(timezone=True), nullable=False, server_default=func.now()),
 )
 
 feature_snapshots = Table(

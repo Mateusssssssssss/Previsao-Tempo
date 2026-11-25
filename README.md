@@ -13,15 +13,17 @@ ERA5 fornecida pela Open-Meteo, uma estimativa meteorológica em grade.
 | `src/weather_forecast_mlops/data/` | Cliente Open-Meteo, validação da série e persistência no PostgreSQL |
 | `src/weather_forecast_mlops/features/` | Agregados defasados e calendário |
 | `src/weather_forecast_mlops/modeling/` | Backtesting, seleção e teste final |
+| `src/weather_forecast_mlops/tracking.py` | Tracking e Model Registry no MLflow local ou no DagsHub |
 | `src/weather_forecast_mlops/api/` | FastAPI para emissão e consulta de previsões |
 | `alembic/` | Migrações do histórico diário, das ingestões e das previsões emitidas |
 | `Dockerfile` e `compose.yaml` | Imagem da API, PostgreSQL e comandos de preparação do ambiente |
 | `notebooks/` | Exploração, treinamento sob demanda, métricas e análise de erros |
 | `tests/` e `.github/workflows/ci.yml` | Testes com dados sintéticos e PostgreSQL isolado |
 
-O treinamento exporta o pipeline selecionado. A API serve a versão indicada no
-ambiente e guarda no PostgreSQL o histórico de emissões. MLflow/DagsHub, Dagster,
-CD e monitoramento fazem parte das etapas previstas no guia.
+O treinamento exporta o pipeline selecionado. A CLI registra esse pipeline no
+MLflow sob demanda. A API serve a versão indicada no ambiente e guarda no
+PostgreSQL o histórico de emissões. Dagster, CD e monitoramento fazem parte das
+etapas previstas no guia.
 
 ## Execução local
 
@@ -49,6 +51,44 @@ O backfill padrão cobre 2020 a 2025. É possível reparar uma janela com
 Cada lote é transacional. O histórico preserva uma linha por local, fonte,
 produto e dia, registra revisões de valores e mantém a trilha das tentativas.
 A carga consulta a API pública, com retentativas limitadas para falhas transitórias.
+
+## Registrar o modelo selecionado no MLflow
+
+O comando `register-model` importa uma execução já avaliada. Informe a pasta em
+`reports/metrics/` que contém `manifest.json`, `metrics.csv` e o `model.joblib`
+gerado pelo treino. A importação reutiliza o pipeline ajustado, os folds de
+validação e o teste congelado daquela execução. O run inclui parâmetros, hashes,
+métricas, figuras disponíveis e o pipeline com a assinatura de inferência.
+
+No ambiente virtual, instale as dependências de tracking. Aplique a migração ao
+PostgreSQL indicado em `DATABASE_URL` para criar a tabela `model_registrations`.
+
+```powershell
+python -m pip install -e ".[tracking]"
+alembic upgrade head
+```
+
+Para registrar no **DagsHub**, configure `DAGSHUB_REPO_OWNER`, `DAGSHUB_REPO_NAME`
+e `DAGSHUB_USER_TOKEN` no ambiente ou no `.env` local. Use um token com acesso de
+escrita ao repositório de destino. Substitua `<execução>` pelo nome da pasta.
+
+```powershell
+weather-forecast register-model "reports/metrics/<execução>" --backend dagshub
+```
+
+Para usar **MLflow local**, execute o mesmo comando com `--backend local`. O catálogo
+SQLite fica em `.local/mlflow/mlflow.db` e os artefatos em `.local/mlflow/artifacts/`.
+O argumento `--backend` tem precedência sobre `TRACKING_BACKEND`. O padrão é `local`.
+O experimento padrão é `weather-forecast-next-day` e pode ser configurado com
+`MLFLOW_EXPERIMENT_NAME`. A opção `--name` define o nome no Model Registry e tem como
+padrão `aracaju-temperature-max-next-day`.
+
+O comando recarrega a versão registrada, confere as previsões com as do pipeline
+original e retorna o ID do run, a URI de tracking e a URI numérica do modelo
+(`models:/<nome>/<versão>`). O PostgreSQL associa essa URI e o run ao SHA-256 do
+pacote. A versão numérica identifica o candidato para revisão. Atribuir um alias
+ou promover um candidato exige uma decisão separada. A ativação na API é manual
+e utiliza o caminho e o hash descritos em **Revisão e ativação de uma versão**.
 
 ## API de previsão
 

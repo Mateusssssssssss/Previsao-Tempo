@@ -1,6 +1,9 @@
-"""Comandos para carregar o histórico e rodar o experimento inicial."""
+"""Coleta o histórico, treina os candidatos e registra o modelo selecionado."""
 
 import argparse
+import json
+import os
+import sys
 from datetime import date, datetime, timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -23,11 +26,29 @@ def main() -> None:
     training = commands.add_parser("train", help="Roda a avaliação retrospectiva dos candidatos.")
     training.add_argument("--train-config", type=Path, default=Path("configs/train.yaml"))
     training.add_argument("--output", type=Path, default=Path("reports/metrics"))
+    register = commands.add_parser(
+        "register-model", help="Importa no MLflow um experimento avaliado e registra o modelo."
+    )
+    register.add_argument("directory", type=Path, help="Pasta que contém o manifesto e o modelo.")
+    register.add_argument("--backend", choices=("local", "dagshub"), help="Destino do tracking.")
+    register.add_argument("--name", default="aracaju-temperature-max-next-day")
     args = parser.parse_args()
     try:
         data = load_data_config(args.data_config)
         engine = database_engine()
         try:
+            if args.command == "register-model":
+                from weather_forecast_mlops.tracking import register_selected_model
+
+                backend = args.backend or os.getenv("TRACKING_BACKEND", "local")
+                if os.name == "nt" and hasattr(sys.stdout, "reconfigure"):
+                    # O MLflow imprime emojis ao concluir runs, inclusive em pipes Windows.
+                    sys.stdout.reconfigure(errors="backslashreplace")
+                result = register_selected_model(
+                    args.directory, data, engine, backend=backend, name=args.name
+                )
+                print(json.dumps(result, ensure_ascii=False, indent=2))
+                return
             if args.command == "train":
                 from weather_forecast_mlops.modeling.train import run_experiment
 

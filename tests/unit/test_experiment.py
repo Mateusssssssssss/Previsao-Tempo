@@ -8,6 +8,7 @@ import pytest
 from weather_forecast_mlops.config import TrainConfig
 from weather_forecast_mlops.features import FEATURES, TARGET, build_examples
 from weather_forecast_mlops.modeling.artifact import load_model
+from weather_forecast_mlops.modeling.tracking_artifacts import load_selection
 from weather_forecast_mlops.modeling.train import run_experiment
 
 
@@ -70,3 +71,9 @@ def test_only_cv_winner_reaches_future_test(series, data_config, tmp_path):
     predictions = artifact.pipeline.predict(examples.loc[frozen.target_date, FEATURES])
     assert artifact.dataset_hash == manifest["dataset_sha256"]
     np.testing.assert_allclose(predictions, frozen.predicted_c, rtol=1e-7)
+
+    selection = load_selection(output, data_config)
+    assert selection.manifest["model_sha256"] == artifact.version
+    metrics.drop(cv.index[0]).to_csv(output / "metrics.csv", index=False)
+    with pytest.raises(ValueError, match="folds"):
+        load_selection(output, data_config)
