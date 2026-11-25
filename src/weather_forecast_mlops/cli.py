@@ -5,6 +5,7 @@ from datetime import date, datetime, timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
+from dotenv import load_dotenv
 from requests import RequestException
 
 from weather_forecast_mlops.config import database_engine, load_data_config, load_train_config
@@ -23,9 +24,17 @@ def main() -> None:
     training = commands.add_parser("train", help="Roda a avaliação retrospectiva dos candidatos.")
     training.add_argument("--train-config", type=Path, default=Path("configs/train.yaml"))
     training.add_argument("--output", type=Path, default=Path("reports/metrics"))
+    registration = commands.add_parser("register", help="Registra um XGBoost já avaliado.")
+    registration.add_argument("--run-dir", type=Path, required=True)
     args = parser.parse_args()
     try:
         data = load_data_config(args.data_config)
+        if args.command == "register":
+            from weather_forecast_mlops.tracking import register_report
+
+            load_dotenv(Path.cwd() / ".env")
+            print(register_report(args.run_dir, data))
+            return
         engine = database_engine()
         try:
             if args.command == "train":

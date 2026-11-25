@@ -24,6 +24,10 @@ model_versions = Table(
     Column("version", String(64), primary_key=True),
     Column("name", Text, nullable=False),
     Column("dataset_hash", String(64), nullable=False),
+    Column("model_uri", Text),
+    Column("mlflow_run_id", Text),
+    Column("tracking_uri", Text),
+    Column("model_sha256", String(64)),
 )
 
 feature_snapshots = Table(

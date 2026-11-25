@@ -4,11 +4,15 @@ from datetime import date
 import numpy as np
 import pandas as pd
 import pytest
+from fastapi.testclient import TestClient
+from mlflow import MlflowClient
 
+from weather_forecast_mlops.api.main import create_app
 from weather_forecast_mlops.config import TrainConfig
 from weather_forecast_mlops.features import FEATURES, TARGET, build_examples
 from weather_forecast_mlops.modeling.artifact import load_model
 from weather_forecast_mlops.modeling.train import run_experiment
+from weather_forecast_mlops.tracking import load_registered_model
 
 
 @pytest.fixture
@@ -42,7 +46,9 @@ def test_missing_days_raise_instead_of_shifting_across_gap(series, data_config):
         build_examples(series.drop(series.index[8]), data_config)
 
 
-def test_only_cv_winner_reaches_future_test(series, data_config, tmp_path):
+def test_xgboost_is_registered_and_served(
+    series, data_config, tmp_path, local_registry, monkeypatch
+):
     config = TrainConfig(
         test_start=date(2021, 5, 1),
         folds=3,
@@ -56,8 +62,7 @@ def test_only_cv_winner_reaches_future_test(series, data_config, tmp_path):
     cv, test = metrics[metrics.period == "cv"], metrics[metrics.period == "test"]
     assert set(cv.model) == {"xgboost", "random_forest", "persistence", "seasonal_naive"}
     assert set(test.model) == {manifest["selected_candidate"], "persistence", "seasonal_naive"}
-    learned = cv[cv.model.isin(manifest["models"])].groupby("model").mae_c.mean()
-    assert learned.idxmin() == manifest["selected_candidate"]
+    assert manifest["selected_candidate"] == "xgboost"
     first_fold = cv.loc[(cv.fold == 1) & cv.model.isin(manifest["baselines"]), "mae_c"]
     assert first_fold.nunique() == 2
     assert cv.end.max() < test.start.min()
@@ -70,3 +75,25 @@ def test_only_cv_winner_reaches_future_test(series, data_config, tmp_path):
     predictions = artifact.pipeline.predict(examples.loc[frozen.target_date, FEATURES])
     assert artifact.dataset_hash == manifest["dataset_sha256"]
     np.testing.assert_allclose(predictions, frozen.predicted_c, rtol=1e-7)
+
+    receipt = json.loads((output / "registry.json").read_text())
+    assert receipt["model_uri"] == "models:/aracaju-maxima-xgboost/1"
+    monkeypatch.setenv("MLFLOW_MODEL_VERSION", "1")
+    # A API só poderá obter o modelo do Registry, mesmo sem o arquivo de treino.
+    (output / manifest["model_file"]).unlink()
+    registered = load_registered_model(data_config)
+    assert registered.mlflow_run_id == receipt["mlflow_run_id"]
+    assert registered.model_sha256 == manifest["model_sha256"]
+    np.testing.assert_array_equal(
+        registered.pipeline.predict(examples.loc[frozen.target_date, FEATURES]), predictions
+    )
+
+    with TestClient(create_app()) as client:
+        info = client.get("/v1/model")
+        assert info.status_code == 200
+        assert info.json()["model_uri"] == receipt["model_uri"]
+        assert info.json()["version"] == registered.version
+
+    MlflowClient().set_tag(registered.mlflow_run_id, "model_sha256", "0" * 64)
+    with pytest.raises(ValueError, match="SHA-256"):
+        load_registered_model(data_config)

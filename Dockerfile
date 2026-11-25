@@ -1,6 +1,7 @@
 FROM python:3.12.12-slim-bookworm AS base
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
+    GIT_PYTHON_REFRESH=quiet \
     PYTHONUNBUFFERED=1 \
     PATH="/opt/venv/bin:$PATH"
 

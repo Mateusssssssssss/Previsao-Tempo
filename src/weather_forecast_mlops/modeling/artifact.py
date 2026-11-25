@@ -67,10 +67,10 @@ def save_model(
 
 def load_model(path: Path, version: str, config: DataConfig) -> ModelArtifact:
     if not re.fullmatch("[0-9a-f]{64}", version):
-        raise ValueError("MODEL_VERSION deve conter o SHA-256 em hexadecimal minúsculo.")
+        raise ValueError("O manifesto deve conter o SHA-256 em hexadecimal minúsculo.")
     content = path.read_bytes()
     if sha256(content).hexdigest() != version:
-        raise ValueError("O SHA-256 do modelo difere de MODEL_VERSION.")
+        raise ValueError("O SHA-256 do modelo difere do hash registrado.")
     # Desserializa exatamente os bytes verificados, mesmo se o arquivo for substituído.
     package = joblib.load(BytesIO(content))
     if not isinstance(package, dict) or package.get("contract") != _contract(config):

@@ -1,3 +1,4 @@
+import json
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, date, datetime, timedelta
 from hashlib import sha256
@@ -8,17 +9,22 @@ import numpy as np
 import pandas as pd
 import pytest
 from fastapi.testclient import TestClient
-from sklearn.ensemble import RandomForestRegressor
 from sklearn.pipeline import Pipeline
 from sqlalchemy import func, select
 from sqlalchemy.exc import DBAPIError
+from xgboost import XGBRegressor
 
 from weather_forecast_mlops.api import main
-from weather_forecast_mlops.data.forecasts import feature_snapshots, model_predictions
+from weather_forecast_mlops.data.forecasts import (
+    feature_snapshots,
+    model_predictions,
+    model_versions,
+)
 from weather_forecast_mlops.data.open_meteo import SOURCE
 from weather_forecast_mlops.data.storage import observations, runs
 from weather_forecast_mlops.features import FEATURES, TARGET, build_examples
-from weather_forecast_mlops.modeling.artifact import save_model
+from weather_forecast_mlops.modeling.artifact import model_library_versions, save_model
+from weather_forecast_mlops.tracking import load_registered_model, register_report
 
 ISSUED = datetime(2026, 1, 20, 15, 30, tzinfo=UTC)
 CUTOFF = datetime(2026, 1, 20, 12, tzinfo=UTC)
@@ -26,7 +32,7 @@ TARGET_DAY = date(2026, 1, 21)
 
 
 @pytest.fixture
-def model(tmp_path, monkeypatch, data_config):
+def model(tmp_path, monkeypatch, data_config, local_registry):
     index = pd.date_range("2025-12-01", periods=52)
     maximum = np.arange(len(index)) / 10 + 26
     history = pd.DataFrame(
@@ -35,14 +41,32 @@ def model(tmp_path, monkeypatch, data_config):
     )
     examples = build_examples(history, data_config)
     train = examples.iloc[:15]
-    pipeline = Pipeline([("regressor", RandomForestRegressor(n_estimators=4, random_state=42))])
+    pipeline = Pipeline([("regressor", XGBRegressor(n_estimators=4, n_jobs=1, random_state=42))])
     pipeline.fit(train.loc[:, FEATURES], train[TARGET])
     path = tmp_path / "model.joblib"
     version = save_model(
-        path, pipeline, "random_forest", sha256(train.to_csv().encode()).hexdigest(), data_config
+        path, pipeline, "xgboost", sha256(train.to_csv().encode()).hexdigest(), data_config
     )
-    monkeypatch.setenv("MODEL_PATH", str(path))
-    monkeypatch.setenv("MODEL_VERSION", version)
+    # Registra o mesmo pipeline usado pelo cálculo direto de referência da integração.
+    manifest = {
+        "model_sha256": version,
+        "selected_candidate": "xgboost",
+        "dataset_sha256": sha256(train.to_csv().encode()).hexdigest(),
+        "git_sha": None,
+        "versions": model_library_versions(),
+        "train_config": {
+            "models": {"xgboost": {"n_estimators": 4}},
+            "seed": 42,
+            "folds": 2,
+            "test_start": "2026-01-01",
+        },
+    }
+    (tmp_path / "manifest.json").write_text(json.dumps(manifest))
+    (tmp_path / "metrics.csv").write_text("period,model,fold,mae_c,rmse_c,bias_c\n")
+    (tmp_path / "predictions.csv").write_text("target_date,predicted_c\n")
+    register_report(tmp_path, data_config)
+    monkeypatch.setenv("MLFLOW_MODEL_VERSION", "1")
+    version = load_registered_model(data_config).version
     monkeypatch.setenv(
         "WEATHER_DATA_CONFIG", str(Path(__file__).resolve().parents[2] / "configs" / "data.yaml")
     )
@@ -125,6 +149,9 @@ def test_issue_retry_and_read_frozen_forecast(client, reference, model, postgres
     expected = build_examples(history, data_config).loc[[pd.Timestamp(TARGET_DAY)], FEATURES]
     assert issued["temperature_max_c"] == pytest.approx(pipeline.predict(expected)[0])
     with postgres.begin() as conn:
+        stored_model = conn.execute(select(model_versions)).one()
+        assert stored_model.model_uri == info["model_uri"]
+        assert stored_model.mlflow_run_id == info["mlflow_run_id"]
         snapshot = conn.execute(select(feature_snapshots)).one()
         assert snapshot.id == UUID(issued["feature_snapshot_id"])
         assert snapshot.snapshot_hash == issued["snapshot_hash"]
@@ -175,7 +202,7 @@ def test_validates_dates_identifiers_and_request_fields(client):
 
 
 def test_wrong_model_version_preserves_reads(postgres, model, monkeypatch):
-    monkeypatch.setenv("MODEL_VERSION", "0" * 64)
+    monkeypatch.setenv("MLFLOW_MODEL_VERSION", "999")
     with TestClient(main.create_app()) as client:
         assert client.get("/health").status_code == 200
         assert client.get("/ready").status_code == 503

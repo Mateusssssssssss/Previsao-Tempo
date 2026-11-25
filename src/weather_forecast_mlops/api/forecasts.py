@@ -21,7 +21,7 @@ from weather_forecast_mlops.data.forecasts import (
 from weather_forecast_mlops.data.open_meteo import UNITS
 from weather_forecast_mlops.data.storage import observations, runs, series_filter
 from weather_forecast_mlops.features import FEATURES, build_examples
-from weather_forecast_mlops.modeling.artifact import ModelArtifact
+from weather_forecast_mlops.tracking import RegisteredArtifact
 
 
 class ForecastConflict(Exception):
@@ -108,7 +108,11 @@ def _available_features(
 
 
 def issue_forecast(
-    engine: Engine, config: DataConfig, artifact: ModelArtifact, target_date: date, now: datetime
+    engine: Engine,
+    config: DataConfig,
+    artifact: RegisteredArtifact,
+    target_date: date,
+    now: datetime,
 ) -> tuple[Forecast, bool]:
     zone = ZoneInfo(config.timezone)
     issue_day = now.astimezone(zone).date()
@@ -145,6 +149,10 @@ def issue_forecast(
                     version=artifact.version,
                     name=artifact.name,
                     dataset_hash=artifact.dataset_hash,
+                    model_uri=artifact.model_uri,
+                    mlflow_run_id=artifact.mlflow_run_id,
+                    tracking_uri=artifact.tracking_uri,
+                    model_sha256=artifact.model_sha256,
                 )
                 .on_conflict_do_nothing(index_elements=[model_versions.c.version])
             )

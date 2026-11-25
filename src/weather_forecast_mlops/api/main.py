@@ -33,20 +33,18 @@ from weather_forecast_mlops.api.schemas import (
 )
 from weather_forecast_mlops.config import DataConfig, database_engine, load_data_config
 from weather_forecast_mlops.features import FEATURES, TARGET
-from weather_forecast_mlops.modeling.artifact import ModelArtifact, load_model
+from weather_forecast_mlops.tracking import RegisteredArtifact, load_registered_model
 
 logger = logging.getLogger(__name__)
 DB_UNAVAILABLE = "PostgreSQL indisponível. Verifique a conexão e as migrações."
-MODEL_UNAVAILABLE = (
-    "Modelo indisponível. Verifique MODEL_PATH, MODEL_VERSION e a configuração meteorológica."
-)
+MODEL_UNAVAILABLE = "Modelo indisponível. Confira o DagsHub e MLFLOW_MODEL_VERSION."
 
 
 @dataclass
 class Resources:
     engine: Engine | None = None
     config: DataConfig | None = None
-    model: ModelArtifact | None = None
+    model: RegisteredArtifact | None = None
 
 
 @asynccontextmanager
@@ -59,12 +57,10 @@ async def lifespan(app: FastAPI):
         except (RuntimeError, ValueError, ImportError, SQLAlchemyError) as error:
             logger.error("%s (%s)", DB_UNAVAILABLE, type(error).__name__)
         try:
-            path = os.environ["MODEL_PATH"]
-            version = os.environ["MODEL_VERSION"]
             resources.config = load_data_config(
                 Path(os.getenv("WEATHER_DATA_CONFIG", "configs/data.yaml"))
             )
-            resources.model = load_model(Path(path), version, resources.config)
+            resources.model = load_registered_model(resources.config)
         except Exception as error:
             # Um pacote ausente ou incompatível mantém a consulta ao histórico disponível.
             logger.error("%s (%s)", MODEL_UNAVAILABLE, type(error).__name__)
@@ -85,7 +81,7 @@ def get_engine(request: Request) -> Engine:
     return engine
 
 
-def get_model(request: Request) -> tuple[DataConfig, ModelArtifact]:
+def get_model(request: Request) -> tuple[DataConfig, RegisteredArtifact]:
     resources: Resources = request.app.state.resources
     if resources.config is None or resources.model is None:
         raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, MODEL_UNAVAILABLE)
@@ -93,7 +89,7 @@ def get_model(request: Request) -> tuple[DataConfig, ModelArtifact]:
 
 
 Database = Annotated[Engine, Depends(get_engine)]
-ActiveModel = Annotated[tuple[DataConfig, ModelArtifact], Depends(get_model)]
+ActiveModel = Annotated[tuple[DataConfig, RegisteredArtifact], Depends(get_model)]
 unavailable_response = {503: {"model": ErrorDetail, "description": "Dependência indisponível"}}
 router = APIRouter(prefix="/v1", responses=unavailable_response)
 
@@ -105,6 +101,10 @@ def model_info(active: ActiveModel) -> ModelInfo:
         name=artifact.name,
         version=artifact.version,
         dataset_hash=artifact.dataset_hash,
+        model_uri=artifact.model_uri,
+        mlflow_run_id=artifact.mlflow_run_id,
+        tracking_uri=artifact.tracking_uri,
+        model_sha256=artifact.model_sha256,
         features=FEATURES,
         target=TARGET,
         location=config.location,

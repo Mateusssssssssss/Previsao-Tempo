@@ -41,3 +41,23 @@ def archive_payload(data_config: DataConfig) -> dict:
             "precipitation_sum": [1.3, 12.7, 0],
         },
     }
+
+
+@pytest.fixture
+def local_registry(monkeypatch, tmp_path):
+    """Mesmo cliente/registry, armazenamento isolado e nenhuma credencial de rede."""
+    import mlflow
+
+    from weather_forecast_mlops import tracking
+
+    previous_tracking = mlflow.get_tracking_uri()
+    previous_registry = mlflow.get_registry_uri()
+    monkeypatch.setenv("TRACKING_BACKEND", "local")
+    monkeypatch.setenv("MLFLOW_LOCAL_DIR", str(tmp_path / "registry"))
+    configure = tracking.configure_tracking
+    monkeypatch.setattr(tracking, "configure_tracking", lambda **kwargs: configure())
+    try:
+        yield
+    finally:
+        mlflow.set_tracking_uri(previous_tracking)
+        mlflow.set_registry_uri(previous_registry)

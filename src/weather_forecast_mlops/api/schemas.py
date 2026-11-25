@@ -38,6 +38,10 @@ class ModelInfo(BaseModel):
     name: str
     version: str
     dataset_hash: str
+    model_uri: str
+    mlflow_run_id: str
+    tracking_uri: str
+    model_sha256: str
     features: tuple[str, ...]
     target: str
     location: str

@@ -15,6 +15,12 @@ x-database: &database
   PGDATABASE: ${POSTGRES_DB:-weather}
   PGCONNECT_TIMEOUT: "4"
 
+x-tracking: &tracking
+  DAGSHUB_REPO_OWNER: ${DAGSHUB_REPO_OWNER:-}
+  DAGSHUB_REPO_NAME: ${DAGSHUB_REPO_NAME:-}
+  DAGSHUB_USERNAME: ${DAGSHUB_USERNAME:-}
+  DAGSHUB_USER_TOKEN: ${DAGSHUB_USER_TOKEN:-}
+
 services:
   postgres:
     image: postgres:17.7
@@ -37,7 +43,10 @@ services:
     profiles: [tools]
     command: ["alembic", "upgrade", "head"]
     environment:
-      <<: *database
+      <<: [*database, *tracking]
+      TRACKING_BACKEND: ${TRACKING_BACKEND:-dagshub}
+      MLFLOW_EXPERIMENT_NAME: ${MLFLOW_EXPERIMENT_NAME:-weather-forecast-next-day}
+      MLFLOW_LOCAL_DIR: /app/reports/metrics/.mlruns
       PGUSER: ${POSTGRES_USER:-weather}
       PGPASSWORD: ${POSTGRES_PASSWORD:?configure o arquivo .env}
     volumes:
@@ -49,17 +58,18 @@ services:
   api:
     <<: *weather-service
     environment:
-      <<: *database
+      <<: [*database, *tracking]
       PGUSER: ${API_DB_USER:-${POSTGRES_USER:-weather}}
       PGPASSWORD: ${API_DB_PASSWORD:-${POSTGRES_PASSWORD:?configure o arquivo .env}}
-      MODEL_PATH: ${MODEL_PATH:-}
-      MODEL_VERSION: ${MODEL_VERSION:-}
+      TRACKING_BACKEND: dagshub
+      DAGSHUB_USER_TOKEN: ${DAGSHUB_API_TOKEN:-${DAGSHUB_USER_TOKEN:-}}
+      DAGSHUB_USERNAME: ${DAGSHUB_API_USERNAME:-${DAGSHUB_USERNAME:-}}
+      MLFLOW_MODEL_VERSION: ${MLFLOW_MODEL_VERSION:-}
       WEATHER_DATA_CONFIG: ${WEATHER_DATA_CONFIG:-configs/data.yaml}
     ports:
       - "127.0.0.1:${API_PORT:-8000}:8000"
     volumes:
       - ./configs:/app/configs:ro
-      - ./reports/metrics:/app/reports/metrics:ro
     read_only: true
     tmpfs:
       - /tmp

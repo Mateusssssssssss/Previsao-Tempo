@@ -21,6 +21,7 @@ from xgboost import XGBRegressor
 from weather_forecast_mlops.config import DataConfig, TrainConfig
 from weather_forecast_mlops.features import BASELINES, FEATURES, TARGET, build_examples
 from weather_forecast_mlops.modeling.artifact import model_library_versions, save_model
+from weather_forecast_mlops.tracking import register_report
 
 ESTIMATORS = {"xgboost": XGBRegressor, "random_forest": RandomForestRegressor}
 
@@ -111,7 +112,7 @@ def run_experiment(
 
     cv = pd.DataFrame(metrics)
     summary = cv.groupby("model")["mae_c"].agg(["mean", "std"]).sort_values("mean")
-    champion = min(ESTIMATORS, key=lambda name: (summary.loc[name, "mean"], name))
+    champion = "xgboost"
     fitted = _fit(champion, train, config)
     predicted = fitted.predict(test.loc[:, FEATURES])
     metrics.append(_evaluate("test", champion, None, train, test, predicted))
@@ -133,7 +134,7 @@ def run_experiment(
         "baselines": BASELINES,
         "features": FEATURES,
         "target": TARGET,
-        "selection": "lowest mean cross-validation MAE in °C among trained candidates",
+        "selection": "XGBoost definido para publicação; MAE da validação compara as receitas.",
         "selected_candidate": champion,
         "candidate_beats_both_baselines_cv": bool(
             summary.loc[champion, "mean"] < summary.loc[list(BASELINES), "mean"].min()
@@ -156,4 +157,5 @@ def run_experiment(
         json.dumps(manifest, default=str, indent=2) + "\n",
         encoding="utf-8",
     )
+    register_report(directory, data)
     return directory
