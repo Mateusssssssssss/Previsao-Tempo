@@ -25,6 +25,11 @@ MODEL_NAME = "aracaju-maxima-xgboost"
 
 
 def configure_tracking(*, serving: bool = False) -> str:
+    """Configura tracking e registro no mesmo backend e retorna a URI usada.
+
+    O DagsHub usa as credenciais do ambiente. O modo local dá ao treino um
+    registro em disco para desenvolvimento e testes. A API exige o backend remoto.
+    """
     backend = os.getenv("TRACKING_BACKEND", "dagshub")
     if backend == "dagshub":
         owner = os.getenv("DAGSHUB_REPO_OWNER", "")
@@ -49,6 +54,8 @@ def configure_tracking(*, serving: bool = False) -> str:
 
 @dataclass(frozen=True)
 class RegisteredArtifact(ModelArtifact):
+    """Acrescenta ao pipeline a URI registrada, o run ID e o SHA-256 do arquivo."""
+
     model_uri: str
     tracking_uri: str
     mlflow_run_id: str
@@ -56,11 +63,13 @@ class RegisteredArtifact(ModelArtifact):
 
 
 def _require_xgboost(artifact: ModelArtifact) -> None:
+    """Confere o nome armazenado e o tipo do estimador na última etapa do pipeline."""
     if artifact.name != "xgboost" or not isinstance(artifact.pipeline.steps[-1][1], XGBRegressor):
         raise ValueError("A versão selecionada deve conter um pipeline de regressão XGBoost.")
 
 
 def _verify_artifact_store(tracking_uri: str, artifact_uri: str) -> None:
+    """No modo remoto, exige que o armazenamento pertença ao endpoint MLflow do DagsHub."""
     if tracking_uri.startswith("https://"):
         location = urlsplit(artifact_uri)
         proxy = tracking_uri + "/api/2.0/mlflow-artifacts/artifacts/"
@@ -72,7 +81,11 @@ def _verify_artifact_store(tracking_uri: str, artifact_uri: str) -> None:
 
 
 def register_report(directory: Path, config: DataConfig) -> str:
-    """Publica os bytes do pipeline já avaliado; não repete fit ou avaliação no teste."""
+    """Registra o pipeline avaliado de uma pasta de execução e retorna sua URI no Registry.
+
+    Publica métricas, previsões e manifesto, confere uma inferência após recarregar
+    o pacote e grava o recibo local com a versão, o run ID e o hash.
+    """
     manifest = json.loads((directory / "manifest.json").read_text(encoding="utf-8"))
     path = directory / "model.joblib"
     artifact = load_model(path, manifest["model_sha256"], config)
@@ -115,6 +128,7 @@ def register_report(directory: Path, config: DataConfig) -> str:
         for report in ("manifest.json", "metrics.csv", "predictions.csv"):
             mlflow.log_artifact(str(directory / report), artifact_path="reports")
 
+        # A linha sintética descreve o contrato do MLflow sem reutilizar dados do teste.
         sample = pd.DataFrame([[29.0, 30.0, 29.5, 24.0, 1.0, 0.0, 1.0]], columns=FEATURES)
         expected = artifact.pipeline.predict(sample)
         versions = manifest["versions"]
@@ -132,6 +146,7 @@ def register_report(directory: Path, config: DataConfig) -> str:
         np.testing.assert_array_equal(
             mlflow.pyfunc.load_model(model.model_uri).predict(sample), expected
         )
+        # O Registry cria uma versão. A API só muda quando o número no ambiente muda.
         version = mlflow.register_model(model.model_uri, MODEL_NAME)
         uri = f"models:/{MODEL_NAME}/{version.version}"
         mlflow.set_tag("registry_model_uri", uri)
@@ -148,6 +163,11 @@ def register_report(directory: Path, config: DataConfig) -> str:
 
 
 def load_registered_model(config: DataConfig) -> RegisteredArtifact:
+    """Carrega a versão numérica indicada por MLFLOW_MODEL_VERSION.
+
+    Resolve a execução vinculada no Registry, baixa o pacote temporariamente
+    e confere hash, contrato e origem. O pipeline carregado fica disponível em memória.
+    """
     version = os.getenv("MLFLOW_MODEL_VERSION", "")
     if not re.fullmatch("[1-9][0-9]*", version):
         raise ValueError("MLFLOW_MODEL_VERSION deve ser uma versão numérica positiva do Registry.")

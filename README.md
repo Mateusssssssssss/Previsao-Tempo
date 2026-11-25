@@ -19,9 +19,23 @@ ERA5 fornecida pela Open-Meteo, uma estimativa meteorológica em grade.
 | `notebooks/` | Exploração, treinamento sob demanda, métricas e análise de erros |
 | `tests/` e `.github/workflows/ci.yml` | Testes com dados sintéticos e PostgreSQL isolado |
 
-O treino registra o XGBoost e suas métricas no MLflow hospedado pelo DagsHub.
-A API baixa a versão numérica aprovada de `aracaju-maxima-xgboost` na inicialização.
-O PostgreSQL preserva a origem do modelo usado em cada emissão.
+### Fluxo de leitura do código
+
+1. **Coleta.** [cli.py](src/weather_forecast_mlops/cli.py) recebe o comando.
+   [open_meteo.py](src/weather_forecast_mlops/data/open_meteo.py) consulta e valida a
+   série ERA5. [storage.py](src/weather_forecast_mlops/data/storage.py) grava as
+   observações, as tentativas de coleta e as revisões no PostgreSQL.
+2. **Treino e avaliação.** [features](src/weather_forecast_mlops/features/__init__.py)
+   monta as entradas disponíveis até o corte. [train.py](src/weather_forecast_mlops/modeling/train.py)
+   faz o backtesting, avalia o XGBoost no teste de 2025 e salva o pipeline e os relatórios.
+3. **Registro e carregamento.** [tracking.py](src/weather_forecast_mlops/tracking.py)
+   registra o pipeline e as métricas no MLflow hospedado pelo DagsHub.
+   [artifact.py](src/weather_forecast_mlops/modeling/artifact.py) define o pacote
+   e valida o hash e o contrato. A API carrega na inicialização a versão indicada
+   em `MLFLOW_MODEL_VERSION`.
+4. **Previsão.** [main.py](src/weather_forecast_mlops/api/main.py) define as rotas.
+   [forecasts.py](src/weather_forecast_mlops/api/forecasts.py) monta as entradas
+   elegíveis, executa a inferência e grava a previsão e a versão utilizada em uma única transação.
 
 ## Execução local
 

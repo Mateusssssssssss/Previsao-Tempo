@@ -9,24 +9,33 @@ from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, FiniteFloat, f
 
 
 class Health(BaseModel):
+    """Contrato da resposta de atividade do processo HTTP."""
+
     status: Literal["ok"]
 
 
 class Readiness(BaseModel):
+    """Contrato da resposta de prontidão para emitir previsões."""
+
     status: Literal["ready"]
 
 
 class ErrorDetail(BaseModel):
+    """Formato da mensagem devolvida em erros HTTP da aplicação."""
+
     detail: str
 
 
 class ForecastRequest(BaseModel):
+    """Corpo da emissão com a data alvo e rejeição de campos extras."""
+
     model_config = ConfigDict(extra="forbid")
     target_date: date = Field(description="Data local de amanhã, no formato AAAA-MM-DD.")
 
     @field_validator("target_date", mode="before")
     @classmethod
     def require_calendar_date(cls, value: object) -> object:
+        """Aceita datas locais no formato AAAA-MM-DD e objetos date já construídos."""
         if isinstance(value, str) and re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", value):
             return value
         if type(value) is date:
@@ -35,6 +44,8 @@ class ForecastRequest(BaseModel):
 
 
 class ModelInfo(BaseModel):
+    """Contrato dos metadados públicos da versão registrada em uso."""
+
     name: str
     version: str
     dataset_hash: str
@@ -51,6 +62,8 @@ class ModelInfo(BaseModel):
 
 
 class Forecast(BaseModel):
+    """Contrato da previsão persistida, com temperatura, horários e identificadores."""
+
     prediction_id: UUID
     location: str
     issued_at: AwareDatetime

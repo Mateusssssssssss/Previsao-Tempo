@@ -6,6 +6,7 @@ from weather_forecast_mlops.data.forecasts import metadata
 
 
 def run_migrations() -> None:
+    """Emite SQL no modo offline ou aplica migrações ao PostgreSQL configurado."""
     if context.is_offline_mode():
         context.configure(dialect_name="postgresql", target_metadata=metadata, literal_binds=True)
         with context.begin_transaction():

@@ -33,6 +33,7 @@ TARGET_DAY = date(2026, 1, 21)
 
 @pytest.fixture
 def model(tmp_path, monkeypatch, data_config, local_registry):
+    """Ajusta um XGBoost pequeno e publica a versão usada na integração com a API."""
     index = pd.date_range("2025-12-01", periods=52)
     maximum = np.arange(len(index)) / 10 + 26
     history = pd.DataFrame(
@@ -75,6 +76,7 @@ def model(tmp_path, monkeypatch, data_config, local_registry):
 
 @pytest.fixture
 def client(postgres, model):
+    """Abre um cliente FastAPI com relógio fixo e a versão registrada de teste."""
     app = main.create_app()
     app.dependency_overrides[main.current_time] = lambda: ISSUED
     with TestClient(app) as http:
@@ -83,6 +85,7 @@ def client(postgres, model):
 
 @pytest.fixture
 def reference(postgres, model, data_config):
+    """Popula a janela meteorológica necessária com uma coleta concluída antes do corte."""
     history, _, _ = model
     latest = TARGET_DAY - timedelta(
         days=data_config.availability_lag_days + data_config.horizon_days
@@ -126,6 +129,7 @@ def reference(postgres, model, data_config):
 
 
 def test_issue_retry_and_read_frozen_forecast(client, reference, model, postgres, data_config):
+    """Verifica emissão concorrente, previsão em °C, proveniência e leitura imutável."""
     history, pipeline, version = model
     body = {"target_date": TARGET_DAY.isoformat()}
     assert client.get("/ready").json() == {"status": "ready"}
@@ -167,6 +171,7 @@ def test_issue_retry_and_read_frozen_forecast(client, reference, model, postgres
 
 
 def test_refuses_late_references_and_out_of_window_requests(client, reference, postgres):
+    """Exercita as recusas por horário, data alvo e atualização posterior ao corte."""
     body = {"target_date": TARGET_DAY.isoformat()}
     with postgres.begin() as conn:
         conn.execute(runs.update().values(finished_at=CUTOFF + timedelta(seconds=1)))
@@ -190,6 +195,7 @@ def test_refuses_late_references_and_out_of_window_requests(client, reference, p
 
 
 def test_validates_dates_identifiers_and_request_fields(client):
+    """Confere os erros HTTP para datas, UUIDs e campos inválidos."""
     assert client.get("/v1/forecasts/invalid").status_code == 422
     assert client.get(f"/v1/forecasts/{uuid4()}").status_code == 404
     assert client.get("/v1/forecasts").status_code == 422
@@ -202,6 +208,7 @@ def test_validates_dates_identifiers_and_request_fields(client):
 
 
 def test_wrong_model_version_preserves_reads(postgres, model, monkeypatch):
+    """Confere que uma versão ausente desabilita a emissão e preserva as rotas de histórico."""
     monkeypatch.setenv("MLFLOW_MODEL_VERSION", "999")
     with TestClient(main.create_app()) as client:
         assert client.get("/health").status_code == 200

@@ -33,12 +33,14 @@ class InferenceUnavailable(Exception):
 
 
 def check_database(engine: Engine) -> None:
+    """Confere que o esquema usado pela API existe e pode ser consultado pelo usuário do banco."""
     with engine.connect() as connection:
         for table in (runs, observations, model_versions, feature_snapshots, model_predictions):
             connection.execute(select(table).limit(0))
 
 
 def _forecast_query():
+    """Monta o SELECT comum, unindo cada previsão à cópia das features usadas."""
     return select(
         model_predictions.c.id.label("prediction_id"),
         model_predictions.c.location,
@@ -55,6 +57,7 @@ def _forecast_query():
 
 
 def get_forecast(engine: Engine, prediction_id: UUID) -> Forecast | None:
+    """Busca pelo UUID e retorna a previsão persistida ou None quando estiver ausente."""
     with engine.connect() as connection:
         row = (
             connection.execute(_forecast_query().where(model_predictions.c.id == prediction_id))
@@ -65,6 +68,7 @@ def get_forecast(engine: Engine, prediction_id: UUID) -> Forecast | None:
 
 
 def forecasts_on(engine: Engine, target_date: date) -> list[Forecast]:
+    """Lista as previsões de uma data alvo, da emissão mais recente para a mais antiga."""
     query = (
         _forecast_query()
         .where(model_predictions.c.target_date == target_date)
@@ -77,6 +81,11 @@ def forecasts_on(engine: Engine, target_date: date) -> list[Forecast]:
 def _available_features(
     connection: Connection, config: DataConfig, target_date: date, cutoff: datetime
 ) -> tuple[date, pd.DataFrame]:
+    """Monta as entradas para uma data alvo usando observações elegíveis no corte.
+
+    Consulta dias completos de coletas finalizadas até o horário de corte. Retorna
+    a data da última referência e uma linha de features na ordem esperada.
+    """
     last_day = target_date - timedelta(days=config.horizon_days + config.availability_lag_days)
     first_day = last_day - timedelta(days=7)
     query = (
@@ -114,6 +123,11 @@ def issue_forecast(
     target_date: date,
     now: datetime,
 ) -> tuple[Forecast, bool]:
+    """Emite ou recupera a previsão única para localização, data e versão do modelo.
+
+    Valida a janela de emissão e grava a previsão e suas entradas na mesma
+    transação. Retorna a previsão e um indicador de criação usado pelo HTTP.
+    """
     zone = ZoneInfo(config.timezone)
     issue_day = now.astimezone(zone).date()
     cutoff = datetime.combine(issue_day, config.issue_time, tzinfo=zone).astimezone(UTC)
@@ -140,6 +154,7 @@ def issue_forecast(
                 raise InferenceUnavailable from error
             if not isfinite(temperature):
                 raise InferenceUnavailable
+            # Serializa as entradas em ordem estável para identificar a cópia usada na emissão.
             values = features.iloc[0].to_dict()
             encoded = json.dumps(values, sort_keys=True, separators=(",", ":"), allow_nan=False)
             snapshot_id = uuid4()

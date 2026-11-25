@@ -70,11 +70,16 @@ observations = Table(
 def ingest_window(
     engine: Engine, session: Session, config: DataConfig, start: date, end: date
 ) -> int:
-    """Persiste um lote atomicamente e registra cada tentativa, inclusive falhas."""
+    """Persiste um lote atomicamente e registra cada tentativa, inclusive falhas.
+
+    Retorna a quantidade de dias validados na resposta. Uma coleta repetida
+    atualiza a última conferência, e só mudanças nos dados incrementam a revisão.
+    """
     run_id = uuid4()
     started_at = datetime.now(UTC)
     params = request_parameters(config, start, end)
     request_key = sha256(repr((config.location, config.endpoint, params)).encode()).hexdigest()
+    # Registra a tentativa antes da consulta HTTP para que uma falha também tenha histórico.
     with engine.begin() as connection:
         connection.execute(
             runs.insert().values(
@@ -92,6 +97,7 @@ def ingest_window(
         changes = ("latitude", "longitude", "timezone", *UNITS)
         statement = insert(observations)
         incoming = statement.excluded
+        # Diferencia uma nova conferência do mesmo valor de uma revisão da fonte.
         revised = or_(*(observations.c[name].is_distinct_from(incoming[name]) for name in changes))
         upsert = statement.on_conflict_do_update(
             index_elements=list(observations.primary_key.columns),
@@ -106,6 +112,7 @@ def ingest_window(
                 "last_checked_at": started_at,
                 "revision": observations.c.revision + case((revised, 1), else_=0),
             },
+            # Uma coleta iniciada antes de outra não pode sobrescrever o lote mais recente.
             where=observations.c.last_checked_at < started_at,
         )
         with engine.begin() as connection:
@@ -154,6 +161,7 @@ def ingest_window(
 
 
 def series_filter(config: DataConfig) -> tuple:
+    """Retorna os filtros SQL que identificam a série meteorológica usada no projeto."""
     return (
         observations.c.location == config.location,
         observations.c.source == SOURCE,
@@ -165,6 +173,11 @@ def series_filter(config: DataConfig) -> tuple:
 
 
 def incremental_start(engine: Engine, config: DataConfig, end: date) -> date:
+    """Calcula o início da próxima coleta, incluindo dias recentes sujeitos a revisão.
+
+    Se a série estiver atrasada, recua até o primeiro dia faltante após a última
+    data disponível. Um banco sem observações exige uma carga inicial.
+    """
     with engine.connect() as connection:
         last_day = connection.scalar(
             select(func.max(observations.c.valid_on)).where(
@@ -181,6 +194,11 @@ def incremental_start(engine: Engine, config: DataConfig, end: date) -> date:
 
 
 def load_history(engine: Engine, config: DataConfig) -> pd.DataFrame:
+    """Lê o período inteiro de treino em ordem de data e retorna um DataFrame diário.
+
+    A comparação com o calendário esperado detecta lacunas antes de calcular
+    as defasagens usadas como entrada dos modelos.
+    """
     query = (
         select(observations.c.valid_on, *(observations.c[name] for name in UNITS))
         .where(

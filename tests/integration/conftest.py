@@ -13,6 +13,7 @@ from alembic import command
 @pytest.fixture
 def postgres(monkeypatch):
     # Este teste exige um banco descartável dedicado e nunca usa DATABASE_URL diretamente.
+    """Aplica as migrações em um schema temporário do banco dedicado aos testes."""
     database = os.getenv("WEATHER_TEST_DATABASE_URL")
     if not database:
         pytest.skip("Configure WEATHER_TEST_DATABASE_URL para um banco PostgreSQL de teste vazio.")
