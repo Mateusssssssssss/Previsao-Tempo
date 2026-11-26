@@ -21,7 +21,7 @@ from weather_forecast_mlops.data.forecasts import (
 from weather_forecast_mlops.data.open_meteo import UNITS
 from weather_forecast_mlops.data.storage import observations, runs, series_filter
 from weather_forecast_mlops.features import FEATURES, build_examples
-from weather_forecast_mlops.modeling.artifact import ModelArtifact
+from weather_forecast_mlops.tracking import RegisteredArtifact
 
 
 class ForecastConflict(Exception):
@@ -33,12 +33,14 @@ class InferenceUnavailable(Exception):
 
 
 def check_database(engine: Engine) -> None:
+    """Confere que o esquema usado pela API existe e pode ser consultado pelo usuário do banco."""
     with engine.connect() as connection:
         for table in (runs, observations, model_versions, feature_snapshots, model_predictions):
             connection.execute(select(table).limit(0))
 
 
 def _forecast_query():
+    """Monta o SELECT comum, unindo cada previsão à cópia das features usadas."""
     return select(
         model_predictions.c.id.label("prediction_id"),
         model_predictions.c.location,
@@ -55,6 +57,7 @@ def _forecast_query():
 
 
 def get_forecast(engine: Engine, prediction_id: UUID) -> Forecast | None:
+    """Busca pelo UUID e retorna a previsão persistida ou None quando estiver ausente."""
     with engine.connect() as connection:
         row = (
             connection.execute(_forecast_query().where(model_predictions.c.id == prediction_id))
@@ -65,6 +68,7 @@ def get_forecast(engine: Engine, prediction_id: UUID) -> Forecast | None:
 
 
 def forecasts_on(engine: Engine, target_date: date) -> list[Forecast]:
+    """Lista as previsões de uma data alvo, da emissão mais recente para a mais antiga."""
     query = (
         _forecast_query()
         .where(model_predictions.c.target_date == target_date)
@@ -77,6 +81,11 @@ def forecasts_on(engine: Engine, target_date: date) -> list[Forecast]:
 def _available_features(
     connection: Connection, config: DataConfig, target_date: date, cutoff: datetime
 ) -> tuple[date, pd.DataFrame]:
+    """Monta as entradas para uma data alvo usando observações elegíveis no corte.
+
+    Consulta dias completos de coletas finalizadas até o horário de corte. Retorna
+    a data da última referência e uma linha de features na ordem esperada.
+    """
     last_day = target_date - timedelta(days=config.horizon_days + config.availability_lag_days)
     first_day = last_day - timedelta(days=7)
     query = (
@@ -108,8 +117,17 @@ def _available_features(
 
 
 def issue_forecast(
-    engine: Engine, config: DataConfig, artifact: ModelArtifact, target_date: date, now: datetime
+    engine: Engine,
+    config: DataConfig,
+    artifact: RegisteredArtifact,
+    target_date: date,
+    now: datetime,
 ) -> tuple[Forecast, bool]:
+    """Emite ou recupera a previsão única para localização, data e versão do modelo.
+
+    Valida a janela de emissão e grava a previsão e suas entradas na mesma
+    transação. Retorna a previsão e um indicador de criação usado pelo HTTP.
+    """
     zone = ZoneInfo(config.timezone)
     issue_day = now.astimezone(zone).date()
     cutoff = datetime.combine(issue_day, config.issue_time, tzinfo=zone).astimezone(UTC)
@@ -136,6 +154,7 @@ def issue_forecast(
                 raise InferenceUnavailable from error
             if not isfinite(temperature):
                 raise InferenceUnavailable
+            # Serializa as entradas em ordem estável para identificar a cópia usada na emissão.
             values = features.iloc[0].to_dict()
             encoded = json.dumps(values, sort_keys=True, separators=(",", ":"), allow_nan=False)
             snapshot_id = uuid4()
@@ -145,6 +164,10 @@ def issue_forecast(
                     version=artifact.version,
                     name=artifact.name,
                     dataset_hash=artifact.dataset_hash,
+                    model_uri=artifact.model_uri,
+                    mlflow_run_id=artifact.mlflow_run_id,
+                    tracking_uri=artifact.tracking_uri,
+                    model_sha256=artifact.model_sha256,
                 )
                 .on_conflict_do_nothing(index_elements=[model_versions.c.version])
             )

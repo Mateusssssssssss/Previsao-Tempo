@@ -4,6 +4,7 @@ from weather_forecast_mlops.data.open_meteo import parse_daily, request_paramete
 
 
 def test_parse_complete_era5_response(data_config, archive_payload):
+    """Verifica a conversão da resposta diária ERA5 em observações meteorológicas."""
     start, end = data_config.history_start, data_config.history_end
     rows = parse_daily(archive_payload, data_config, start, end)
     assert rows[0].valid_on == start
@@ -23,6 +24,7 @@ def test_parse_complete_era5_response(data_config, archive_payload):
     ],
 )
 def test_invalid_archive_batch(data_config, archive_payload, section, key, replacement, message):
+    """Verifica a rejeição de respostas fora do contrato da Open-Meteo."""
     archive_payload[section][key] = replacement
     with pytest.raises(ValueError, match=message):
         parse_daily(

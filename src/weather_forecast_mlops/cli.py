@@ -8,6 +8,7 @@ from datetime import date, datetime, timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
+from dotenv import load_dotenv
 from requests import RequestException
 
 from weather_forecast_mlops.config import database_engine, load_data_config, load_train_config
@@ -16,6 +17,10 @@ from weather_forecast_mlops.data.storage import incremental_start, ingest_window
 
 
 def main() -> None:
+    """Despacha os comandos de coleta, treino e registro de um pacote já existente.
+
+    A coleta percorre lotes de até 366 dias e respeita o atraso da fonte.
+    """
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--data-config", type=Path, default=Path("configs/data.yaml"))
     commands = parser.add_subparsers(dest="command", required=True)
@@ -32,18 +37,26 @@ def main() -> None:
     register.add_argument("directory", type=Path, help="Pasta que contém o manifesto e o modelo.")
     register.add_argument("--backend", choices=("local", "dagshub"), help="Destino do tracking.")
     register.add_argument("--name", default="aracaju-temperature-max-next-day")
+    registration = commands.add_parser("register", help="Registra um XGBoost já avaliado.")
+    registration.add_argument("--run-dir", type=Path, required=True)
     args = parser.parse_args()
     try:
         data = load_data_config(args.data_config)
+        if os.name == "nt" and hasattr(sys.stdout, "reconfigure"):
+            # O MLflow imprime emojis ao concluir runs, inclusive em pipes Windows.
+            sys.stdout.reconfigure(errors="backslashreplace")
+        if args.command == "register":
+            from weather_forecast_mlops.tracking import register_report
+
+            load_dotenv(Path.cwd() / ".env")
+            print(register_report(args.run_dir, data))
+            return
         engine = database_engine()
         try:
             if args.command == "register-model":
                 from weather_forecast_mlops.tracking import register_selected_model
 
                 backend = args.backend or os.getenv("TRACKING_BACKEND", "local")
-                if os.name == "nt" and hasattr(sys.stdout, "reconfigure"):
-                    # O MLflow imprime emojis ao concluir runs, inclusive em pipes Windows.
-                    sys.stdout.reconfigure(errors="backslashreplace")
                 result = register_selected_model(
                     args.directory, data, engine, backend=backend, name=args.name
                 )

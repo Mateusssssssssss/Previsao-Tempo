@@ -2,11 +2,14 @@ location: aracaju-se-br
 latitude: -10.91
 longitude: -37.07
 timezone: America/Maceio
+# Série diária da reanálise ERA5 disponibilizada pela API histórica da Open-Meteo.
 endpoint: https://archive-api.open-meteo.com/v1/archive
 product: era5
 history_start: 2020-01-01
 history_end: 2025-12-31
+# A emissão usa o fuso acima, prevê o dia seguinte e recua até o último dado disponível.
 issue_time: "09:00"
 horizon_days: 1
 availability_lag_days: 6
+# Na carga incremental, revisita os dias recentes para encontrar revisões da fonte.
 refresh_days: 14

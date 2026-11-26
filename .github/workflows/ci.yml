@@ -9,6 +9,7 @@ permissions:
   contents: read
 
 jobs:
+  # Testa Python, migrações e integração com um banco PostgreSQL descartável.
   test:
     runs-on: ubuntu-latest
     services:
@@ -36,6 +37,7 @@ jobs:
       - run: python -m ruff format --check .
       - run: python -m pytest
 
+  # Constrói a imagem e verifica a API por HTTP com a configuração de exemplo.
   container:
     runs-on: ubuntu-latest
     env:

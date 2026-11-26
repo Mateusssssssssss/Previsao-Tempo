@@ -56,7 +56,10 @@ def load_selection(directory: Path, data_config: DataConfig) -> Selection:
     ):
         raise ValueError("As métricas não cobrem os folds, baselines e teste do experimento.")
     means = cv.groupby("model").mae_c.mean()
-    if min(candidates, key=lambda name: (means[name], name)) != artifact.name:
+    if (
+        manifest["selection"] == "lowest mean cross-validation MAE in °C among trained candidates"
+        and min(candidates, key=lambda name: (means[name], name)) != artifact.name
+    ):
         raise ValueError("O menor MAE médio de validação diverge da seleção no manifesto.")
     return Selection(directory, manifest, artifact.pipeline, metrics)
 

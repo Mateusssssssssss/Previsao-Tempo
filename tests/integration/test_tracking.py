@@ -15,7 +15,9 @@ from weather_forecast_mlops.features import TARGET
 from weather_forecast_mlops.modeling.train import run_experiment
 
 
-def test_register_existing_model_twice(postgres, data_config, tmp_path, monkeypatch):
+def test_register_existing_model_twice(
+    postgres, data_config, tmp_path, monkeypatch, local_registry
+):
     mlflow = pytest.importorskip("mlflow")
     monkeypatch.setattr(tracking, "project_root", lambda: tmp_path)
     monkeypatch.setenv("MLFLOW_EXPERIMENT_NAME", "tempo-sintetico")
@@ -73,6 +75,14 @@ def test_register_existing_model_twice(postgres, data_config, tmp_path, monkeypa
         assert registered.model_uri == first["model_uri"]
         assert registered.mlflow_run_id == first["run_id"]
         assert registered.model_version == first["model_sha256"]
+
+        monkeypatch.setenv("MLFLOW_MODEL_NAME", "max")
+        monkeypatch.setenv("MLFLOW_MODEL_VERSION", "1")
+        monkeypatch.setattr(tracking, "configure_tracking", lambda **kwargs: first["tracking_uri"])
+        loaded = tracking.load_registered_model(data)
+        assert loaded.model_uri == first["model_uri"]
+        assert loaded.mlflow_run_id == first["run_id"]
+        assert loaded.model_sha256 == manifest["model_sha256"]
     finally:
         mlflow.set_tracking_uri(old_tracking)
         mlflow.set_registry_uri(old_registry)

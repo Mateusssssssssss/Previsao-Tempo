@@ -1,7 +1,9 @@
+# O teste está reservado a partir desta data. Os folds usam somente datas anteriores.
 test_start: 2025-01-01
 folds: 3
 validation_days: 365
 seed: 42
+# As duas receitas participam do backtesting. O XGBoost segue para o registro.
 models:
   xgboost:
     n_estimators: 200

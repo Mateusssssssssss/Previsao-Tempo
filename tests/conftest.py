@@ -7,6 +7,7 @@ from weather_forecast_mlops.config import DataConfig
 
 @pytest.fixture
 def data_config() -> DataConfig:
+    """Fornece a configuração de Aracaju para os testes com dados sintéticos."""
     return DataConfig(
         location="aracaju-se-br",
         latitude=-10.91,
@@ -25,6 +26,7 @@ def data_config() -> DataConfig:
 
 @pytest.fixture
 def archive_payload(data_config: DataConfig) -> dict:
+    """Simula o JSON de uma consulta histórica completa para testar parsing e ingestão."""
     return {
         "timezone": data_config.timezone,
         "daily_units": {
@@ -41,3 +43,23 @@ def archive_payload(data_config: DataConfig) -> dict:
             "precipitation_sum": [1.3, 12.7, 0],
         },
     }
+
+
+@pytest.fixture
+def local_registry(monkeypatch, tmp_path):
+    """Isola o MLflow dos testes em disco e restaura as URIs ao terminar."""
+    import mlflow
+
+    from weather_forecast_mlops import tracking
+
+    previous_tracking = mlflow.get_tracking_uri()
+    previous_registry = mlflow.get_registry_uri()
+    monkeypatch.setenv("TRACKING_BACKEND", "local")
+    monkeypatch.setenv("MLFLOW_LOCAL_DIR", str(tmp_path / "registry"))
+    configure = tracking.configure_tracking
+    monkeypatch.setattr(tracking, "configure_tracking", lambda **kwargs: configure())
+    try:
+        yield
+    finally:
+        mlflow.set_tracking_uri(previous_tracking)
+        mlflow.set_registry_uri(previous_registry)

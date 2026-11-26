@@ -25,6 +25,24 @@ MLflow sob demanda. A API serve a versão indicada no ambiente e guarda no
 PostgreSQL o histórico de emissões. Dagster, CD e monitoramento fazem parte das
 etapas previstas no guia.
 
+### Fluxo de leitura do código
+
+1. **Coleta.** [cli.py](src/weather_forecast_mlops/cli.py) recebe o comando.
+   [open_meteo.py](src/weather_forecast_mlops/data/open_meteo.py) consulta e valida a
+   série ERA5. [storage.py](src/weather_forecast_mlops/data/storage.py) grava as
+   observações, as tentativas de coleta e as revisões no PostgreSQL.
+2. **Treino e avaliação.** [features](src/weather_forecast_mlops/features/__init__.py)
+   monta as entradas disponíveis até o corte. [train.py](src/weather_forecast_mlops/modeling/train.py)
+   faz o backtesting, avalia o XGBoost no teste de 2025 e salva o pipeline e os relatórios.
+3. **Registro e carregamento.** [tracking.py](src/weather_forecast_mlops/tracking.py)
+   registra o pipeline e as métricas no MLflow hospedado pelo DagsHub.
+   [artifact.py](src/weather_forecast_mlops/modeling/artifact.py) define o pacote
+   e valida o hash e o contrato. A API carrega na inicialização a versão indicada
+   em `MLFLOW_MODEL_VERSION`.
+4. **Previsão.** [main.py](src/weather_forecast_mlops/api/main.py) define as rotas.
+   [forecasts.py](src/weather_forecast_mlops/api/forecasts.py) monta as entradas
+   elegíveis, executa a inferência e grava a previsão e a versão utilizada em uma única transação.
+
 ## Execução local
 
 Na raiz do projeto, com Python 3.12 e Docker disponíveis:
@@ -37,6 +55,7 @@ Copy-Item .env.example .env
 docker compose up -d --wait postgres
 alembic upgrade head
 weather-forecast backfill
+# Preencha as variáveis do DagsHub no .env antes do treino.
 weather-forecast train
 ```
 
@@ -52,7 +71,7 @@ Cada lote é transacional. O histórico preserva uma linha por local, fonte,
 produto e dia, registra revisões de valores e mantém a trilha das tentativas.
 A carga consulta a API pública, com retentativas limitadas para falhas transitórias.
 
-## Registrar o modelo selecionado no MLflow
+## Importar uma avaliação anterior no MLflow
 
 O comando `register-model` importa uma execução já avaliada. Informe a pasta em
 `reports/metrics/` que contém `manifest.json`, `metrics.csv` e o `model.joblib`
@@ -86,9 +105,9 @@ padrão `aracaju-temperature-max-next-day`.
 O comando recarrega a versão registrada, confere as previsões com as do pipeline
 original e retorna o ID do run, a URI de tracking e a URI numérica do modelo
 (`models:/<nome>/<versão>`). O PostgreSQL associa essa URI e o run ao SHA-256 do
-pacote. A versão numérica identifica o candidato para revisão. Atribuir um alias
-ou promover um candidato exige uma decisão separada. A ativação na API é manual
-e utiliza o caminho e o hash descritos em **Revisão e ativação de uma versão**.
+pacote. Para ativar na API um XGBoost importado para o DagsHub com esse comando,
+defina `MLFLOW_MODEL_NAME` com o nome utilizado no registro e `MLFLOW_MODEL_VERSION`
+com o número retornado. A API verifica o pacote antes de carregar a versão.
 
 ## API de previsão
 
@@ -105,7 +124,7 @@ Em um banco novo, execute `docker compose run --rm tools weather-forecast backfi
 para carregar o histórico da Open-Meteo. Use `docker compose run --rm tools weather-forecast train`
 para gerar uma execução em `reports/metrics/` e
 `docker compose run --rm tools weather-forecast incremental` para atualizar as
-observações. A API monta os relatórios para leitura.
+observações. Apenas o serviço de ferramentas monta os relatórios.
 
 No Linux, crie `reports/metrics` como seu usuário antes de subir o Compose
 (`mkdir -p reports/metrics`). Para gravar o treino com o proprietário do
@@ -131,26 +150,53 @@ mesmo arquivo no CLI com `weather-forecast --data-config <caminho> train`.
 | `GET /v1/forecasts?target_date=AAAA-MM-DD` | Lista as previsões emitidas para a data. |
 | `GET /v1/forecasts/{prediction_id}` | Recupera a emissão original pelo UUID. |
 
-### Revisão e ativação de uma versão
+### Registro e ativação do XGBoost
 
-1. Execute `weather-forecast train` com o banco que contém o histórico da
-   Open-Meteo. O comando mostra a pasta da execução. Examine `metrics.csv`,
-   `predictions.csv` e `manifest.json`, ou abra o notebook de métricas indicando
-   a pasta em `WEATHER_REPORT_RUN`.
-2. Quando aprovar uma execução, preencha no `.env` o caminho
-   `MODEL_PATH=reports/metrics/<execução>/model.joblib` e copie o valor
-   de `model_sha256` do manifesto para `MODEL_VERSION`. Use apenas um arquivo
-   gerado por um treinamento confiável. A API confere os bytes do arquivo,
-   as versões das bibliotecas e o contrato meteorológico na inicialização.
-3. Suba ou recrie o serviço com `docker compose up -d --build api`.
-   Para executar no ambiente virtual, use
-   `python -m uvicorn weather_forecast_mlops.api.main:app --host 127.0.0.1 --port 8000`
-   na raiz do repositório. Para voltar a uma versão anterior, restaure seu
-   caminho e hash no `.env` e recrie o serviço.
+1. No DagsHub, abra o repositório que hospedará os experimentos. Configure em
+   `.env` o `DAGSHUB_REPO_OWNER`, `DAGSHUB_REPO_NAME` e `DAGSHUB_USER_TOKEN` de um
+   colaborador com escrita. Se o token pertencer a outro usuário, defina também
+   `DAGSHUB_USERNAME`. O cliente usa o endpoint
+   `https://dagshub.com/<owner>/<repo>.mlflow` para tracking e registro e o
+   armazenamento padrão de artefatos do experimento no DagsHub.
+2. Para publicar **a execução já validada**, use o comando abaixo com a pasta que
+   contém `model.joblib`, `manifest.json`, `metrics.csv` e `predictions.csv`.
+   Ele confere o SHA-256 do pacote e registra o pipeline sem repetir o treino.
+   Relatórios antigos sem `model.joblib` exigem uma execução de
+   `weather-forecast train`. O treino já registra o modelo ao terminar.
 
-Com `MODEL_PATH` e `MODEL_VERSION` vazios, `/health` continua disponível,
-o histórico pode ser consultado após a migração e `/ready` retorna **503**.
-O treino gera um candidato para revisão a cada execução. A seleção para a API é manual.
+   ```powershell
+   docker compose run --rm --build tools weather-forecast register --run-dir reports/metrics/<execução>
+   ```
+
+3. O registro grava em `registry.json` o run ID, o hash e uma URI como
+   `models:/aracaju-maxima-xgboost/3`. Depois de revisar a execução, defina
+   `MLFLOW_MODEL_VERSION=3` no `.env`, substituindo 3 pela versão real. O
+   nome padrão é `aracaju-maxima-xgboost`. Se o registro usar outro nome,
+   preencha `MLFLOW_MODEL_NAME` com o nome retornado. No
+   Compose, `DAGSHUB_API_TOKEN` e `DAGSHUB_API_USERNAME` permitem usar outra
+   credencial com leitura na API.
+4. Aplique a migração e suba a API. A rota de metadados exibe a URI, run ID,
+   hash do artefato e endpoint do tracking. Para voltar a uma versão anterior,
+   atualize o nome e o número no ambiente e recrie o serviço.
+
+   ```powershell
+   docker compose run --rm --build tools
+   docker compose up -d --build api
+   Invoke-RestMethod http://127.0.0.1:8000/ready
+   Invoke-RestMethod http://127.0.0.1:8000/v1/model
+   ```
+
+A API confere o hash antes de desserializar, valida o contrato de features e
+mantém o modelo carregado em memória. Se o download ou a validação falhar,
+a emissão e a prontidão retornam **503**. O histórico continua consultável
+com o banco disponível. A versão operacional das novas emissões identifica a
+combinação repositório, versão registrada e run. O campo `model_sha256` identifica os bytes.
+
+No ambiente virtual, os mesmos comandos `weather-forecast register` e
+`alembic upgrade head` estão disponíveis. Inicie a API com
+`python -m uvicorn weather_forecast_mlops.api.main:app` na raiz do projeto.
+Para testes do treino, `TRACKING_BACKEND=local` usa um MLflow isolado em
+`MLFLOW_LOCAL_DIR` (padrão `mlruns/`). A API exige o backend DagsHub.
 
 ### Emissão e consulta pelo PowerShell
 
@@ -189,8 +235,8 @@ quando a data, o horário ou a disponibilidade dos dados impede a emissão,
   (persistência) e a máxima da mesma data do ano anterior (sazonal).
 - **Validação.** Três janelas sequenciais de 365 dias permitem avaliar cada
   estação com treino crescente. Seis dias são excluídos entre treino e avaliação
-  para respeitar a disponibilidade do rótulo. A escolha usa o MAE médio no
-  backtesting. O vencedor entre os candidatos é reajustado no histórico elegível
+  para respeitar a disponibilidade do rótulo. O MAE médio no
+  backtesting compara as receitas. O XGBoost selecionado é reajustado no histórico elegível
   e avaliado no período reservado de 2025, junto das referências.
 - **Métricas.** MAE, RMSE e viés (previsto menos referência), em °C, com período
   e denominador. O teste de 2025 deve permanecer reservado para a receita

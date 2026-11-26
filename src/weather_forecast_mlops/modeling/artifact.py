@@ -16,6 +16,8 @@ from weather_forecast_mlops.features import FEATURES, TARGET
 
 @dataclass(frozen=True)
 class ModelArtifact:
+    """Reúne o pipeline ajustado, seu identificador e o hash dos dados de treino."""
+
     pipeline: Pipeline
     name: str
     version: str
@@ -24,6 +26,7 @@ class ModelArtifact:
 
 def model_library_versions() -> dict[str, str]:
     # As distribuições xgboost e xgboost-cpu expõem o mesmo módulo e formato de modelo.
+    """Retorna as versões de bibliotecas que compõem o contrato de serialização."""
     import xgboost
 
     versions = {
@@ -33,6 +36,7 @@ def model_library_versions() -> dict[str, str]:
 
 
 def _contract(config: DataConfig) -> dict:
+    """Descreve as features em ordem, a fonte, a janela temporal e o ambiente esperados."""
     return {
         "format": 1,
         "features": FEATURES,
@@ -54,6 +58,7 @@ def _contract(config: DataConfig) -> dict:
 def save_model(
     path: Path, pipeline: Pipeline, name: str, dataset_hash: str, config: DataConfig
 ) -> str:
+    """Cria o pacote Joblib com o pipeline e metadados e retorna o SHA-256 dos bytes gravados."""
     package = {
         "contract": _contract(config),
         "pipeline": pipeline,
@@ -66,11 +71,16 @@ def save_model(
 
 
 def load_model(path: Path, version: str, config: DataConfig) -> ModelArtifact:
+    """Confere SHA-256 e carrega um pacote Joblib de origem confiável.
+
+    Valida o contrato meteorológico, a ordem das features e os metadados do treino
+    antes de devolver o pipeline desserializado.
+    """
     if not re.fullmatch("[0-9a-f]{64}", version):
-        raise ValueError("MODEL_VERSION deve conter o SHA-256 em hexadecimal minúsculo.")
+        raise ValueError("O manifesto deve conter o SHA-256 em hexadecimal minúsculo.")
     content = path.read_bytes()
     if sha256(content).hexdigest() != version:
-        raise ValueError("O SHA-256 do modelo difere de MODEL_VERSION.")
+        raise ValueError("O SHA-256 do modelo difere do hash registrado.")
     # Desserializa exatamente os bytes verificados, mesmo se o arquivo for substituído.
     package = joblib.load(BytesIO(content))
     if not isinstance(package, dict) or package.get("contract") != _contract(config):

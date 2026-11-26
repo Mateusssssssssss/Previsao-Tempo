@@ -1,9 +1,11 @@
 FROM python:3.12.12-slim-bookworm AS base
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
+    GIT_PYTHON_REFRESH=quiet \
     PYTHONUNBUFFERED=1 \
     PATH="/opt/venv/bin:$PATH"
 
+# Instala as dependências em um ambiente copiável para a imagem de execução.
 FROM base AS builder
 WORKDIR /build
 COPY pyproject.toml README.md LICENSE ./
@@ -12,6 +14,7 @@ RUN python -m venv /opt/venv \
     && /opt/venv/bin/pip install --no-cache-dir ".[api]" \
     && /opt/venv/bin/pip check
 
+# A etapa final executa a API com usuário sem privilégios.
 FROM base AS runtime
 RUN apt-get update \
     && apt-get install -y --no-install-recommends libgomp1 \

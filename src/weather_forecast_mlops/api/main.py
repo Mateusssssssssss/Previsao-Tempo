@@ -33,24 +33,29 @@ from weather_forecast_mlops.api.schemas import (
 )
 from weather_forecast_mlops.config import DataConfig, database_engine, load_data_config
 from weather_forecast_mlops.features import FEATURES, TARGET
-from weather_forecast_mlops.modeling.artifact import ModelArtifact, load_model
+from weather_forecast_mlops.tracking import RegisteredArtifact, load_registered_model
 
 logger = logging.getLogger(__name__)
 DB_UNAVAILABLE = "PostgreSQL indisponível. Verifique a conexão e as migrações."
-MODEL_UNAVAILABLE = (
-    "Modelo indisponível. Verifique MODEL_PATH, MODEL_VERSION e a configuração meteorológica."
-)
+MODEL_UNAVAILABLE = "Modelo indisponível. Confira o DagsHub e MLFLOW_MODEL_VERSION."
 
 
 @dataclass
 class Resources:
+    """Guarda a conexão, a configuração meteorológica e o modelo na instância da API."""
+
     engine: Engine | None = None
     config: DataConfig | None = None
-    model: ModelArtifact | None = None
+    model: RegisteredArtifact | None = None
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    """Prepara o banco e carrega o modelo uma vez na inicialização da API.
+
+    Mantém disponíveis as rotas cujas dependências funcionam e libera o pool SQL
+    no encerramento do processo.
+    """
     resources = Resources()
     app.state.resources = resources
     try:
@@ -59,12 +64,10 @@ async def lifespan(app: FastAPI):
         except (RuntimeError, ValueError, ImportError, SQLAlchemyError) as error:
             logger.error("%s (%s)", DB_UNAVAILABLE, type(error).__name__)
         try:
-            path = os.environ["MODEL_PATH"]
-            version = os.environ["MODEL_VERSION"]
             resources.config = load_data_config(
                 Path(os.getenv("WEATHER_DATA_CONFIG", "configs/data.yaml"))
             )
-            resources.model = load_model(Path(path), version, resources.config)
+            resources.model = load_registered_model(resources.config)
         except Exception as error:
             # Um pacote ausente ou incompatível mantém a consulta ao histórico disponível.
             logger.error("%s (%s)", MODEL_UNAVAILABLE, type(error).__name__)
@@ -75,17 +78,20 @@ async def lifespan(app: FastAPI):
 
 
 def current_time() -> datetime:
+    """Fornece o horário UTC da emissão e permite controlar o relógio nos testes."""
     return datetime.now(UTC)
 
 
 def get_engine(request: Request) -> Engine:
+    """Injeta o pool PostgreSQL na rota ou responde 503 se ele estiver indisponível."""
     engine = request.app.state.resources.engine
     if engine is None:
         raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, DB_UNAVAILABLE)
     return engine
 
 
-def get_model(request: Request) -> tuple[DataConfig, ModelArtifact]:
+def get_model(request: Request) -> tuple[DataConfig, RegisteredArtifact]:
+    """Injeta o pipeline carregado e sua configuração ou responde 503 quando faltarem."""
     resources: Resources = request.app.state.resources
     if resources.config is None or resources.model is None:
         raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, MODEL_UNAVAILABLE)
@@ -93,18 +99,23 @@ def get_model(request: Request) -> tuple[DataConfig, ModelArtifact]:
 
 
 Database = Annotated[Engine, Depends(get_engine)]
-ActiveModel = Annotated[tuple[DataConfig, ModelArtifact], Depends(get_model)]
+ActiveModel = Annotated[tuple[DataConfig, RegisteredArtifact], Depends(get_model)]
 unavailable_response = {503: {"model": ErrorDetail, "description": "Dependência indisponível"}}
 router = APIRouter(prefix="/v1", responses=unavailable_response)
 
 
 @router.get("/model", tags=["Modelo"], summary="Consultar a versão carregada")
 def model_info(active: ActiveModel) -> ModelInfo:
+    """Expõe a origem, a versão e o contrato da máxima diária que a API prevê."""
     config, artifact = active
     return ModelInfo(
         name=artifact.name,
         version=artifact.version,
         dataset_hash=artifact.dataset_hash,
+        model_uri=artifact.model_uri,
+        mlflow_run_id=artifact.mlflow_run_id,
+        tracking_uri=artifact.tracking_uri,
+        model_sha256=artifact.model_sha256,
         features=FEATURES,
         target=TARGET,
         location=config.location,
@@ -115,6 +126,7 @@ def model_info(active: ActiveModel) -> ModelInfo:
 
 @router.get("/forecasts", tags=["Previsões"], summary="Consultar previsões pela data alvo")
 def list_forecasts(target_date: date, engine: Database) -> list[Forecast]:
+    """Atende a consulta ao histórico para a data alvo informada."""
     return forecasts_on(engine, target_date)
 
 
@@ -125,6 +137,7 @@ def list_forecasts(target_date: date, engine: Database) -> list[Forecast]:
     responses={404: {"model": ErrorDetail, "description": "Previsão inexistente"}},
 )
 def read_forecast(prediction_id: UUID, engine: Database) -> Forecast:
+    """Retorna uma emissão pelo UUID e sinaliza com 404 quando ela estiver ausente."""
     forecast = get_forecast(engine, prediction_id)
     if forecast is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Previsão não encontrada.")
@@ -148,6 +161,11 @@ def create_forecast(
     active: ActiveModel,
     now: Annotated[datetime, Depends(current_time)],
 ) -> Forecast:
+    """Traduz o resultado da emissão para 201 em criação e 200 em reaproveitamento.
+
+    Também informa a URL da previsão e traduz conflitos de janela ou falta de
+    inferência para os códigos 409 e 503, respectivamente.
+    """
     config, artifact = active
     try:
         forecast, created = issue_forecast(engine, config, artifact, body.target_date, now)
@@ -163,6 +181,7 @@ def create_forecast(
 
 
 def create_app() -> FastAPI:
+    """Monta a aplicação FastAPI com rotas, ciclo de vida e tratamento de erros."""
     app = FastAPI(
         title="Previsão do Tempo em Aracaju",
         description=(
@@ -177,11 +196,13 @@ def create_app() -> FastAPI:
 
     @app.exception_handler(SQLAlchemyError)
     async def database_error(request: Request, error: SQLAlchemyError) -> JSONResponse:
+        """Responde 503 para erros SQL e registra só o tipo da falha."""
         logger.error("Falha de banco na API (%s).", type(error).__name__)
         return JSONResponse({"detail": DB_UNAVAILABLE}, status_code=503)
 
     @app.exception_handler(RequestValidationError)
     async def invalid_input(request: Request, error: RequestValidationError) -> JSONResponse:
+        """Responde 422 com detalhes de validação filtrados para o cliente."""
         details = [
             {
                 "loc": item["loc"][:-1] if item["type"] == "extra_forbidden" else item["loc"],
@@ -194,6 +215,7 @@ def create_app() -> FastAPI:
 
     @app.get("/health", tags=["Operação"], summary="Verificar se o processo está ativo")
     def health() -> Health:
+        """Confirma que o processo HTTP está ativo, independentemente de banco e modelo."""
         return Health(status="ok")
 
     @app.get(
@@ -203,6 +225,7 @@ def create_app() -> FastAPI:
         responses=unavailable_response,
     )
     def ready(engine: Database, active: ActiveModel) -> Readiness:
+        """Confirma que o modelo está em memória e que as tabelas necessárias respondem."""
         check_database(engine)
         return Readiness(status="ready")
 

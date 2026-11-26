@@ -9,6 +9,7 @@ from weather_forecast_mlops.data.storage import ingest_window, load_history, obs
 
 
 def test_ingestion_is_idempotent_and_tracks_revisions(postgres, data_config, archive_payload):
+    """Confere que repetir a coleta mantém as linhas e que mudanças incrementam a revisão."""
     client = Mock()
     client.get.return_value.json.return_value = archive_payload
     start, end = data_config.history_start, data_config.history_end
