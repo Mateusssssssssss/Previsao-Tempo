@@ -1,6 +1,5 @@
 # Previsão do Tempo em Aracaju
-
-Projeto de portfólio orientado pelo [AGENTS.md](AGENTS.md). O objetivo é prever, às
+O objetivo é prever, às
 09h no fuso `America/Maceio`, a **temperatura máxima de amanhã em °C** para Aracaju (SE).
 Cada linha representa um dia local. O alvo é a máxima diária a 2 m da reanálise
 ERA5 fornecida pela Open-Meteo, uma estimativa meteorológica em grade.
