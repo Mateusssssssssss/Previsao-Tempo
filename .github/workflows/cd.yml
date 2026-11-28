@@ -1,0 +1,152 @@
+name: CD
+
+on:
+  release:
+    types: [published]
+
+permissions: {}
+
+defaults:
+  run:
+    shell: bash
+
+concurrency:
+  group: weather-production-release
+  cancel-in-progress: false
+
+env:
+  DOCKERHUB_REPOSITORY: mateusgab/previsao-tempo
+
+jobs:
+  verify:
+    if: github.event.release.prerelease == false
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: read
+    outputs:
+      version: ${{ steps.ci.outputs.version }}
+      run_id: ${{ steps.ci.outputs.run_id }}
+      artifact: ${{ steps.ci.outputs.artifact }}
+    steps:
+      - name: Confirmar o CI do commit exato da release
+        id: ci
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+        run: |
+          if [[ ! "$RELEASE_TAG" =~ ^v(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})$ || ! "$GITHUB_SHA" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::Use uma release estável com tag vMAJOR.MINOR.PATCH."
+            exit 1
+          fi
+          run=$(gh api --method GET "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs" \
+            -f branch=main -f event=push -f head_sha="$GITHUB_SHA" \
+            --jq '.workflow_runs | sort_by(.run_number, .run_attempt) | last')
+          jq -e --arg sha "$GITHUB_SHA" --arg repo "$GITHUB_REPOSITORY" '
+            .head_sha == $sha and .head_branch == "main" and .event == "push" and
+            .head_repository.full_name == $repo and .conclusion == "success"
+          ' <<< "$run" > /dev/null || {
+            echo "::error::O último CI em main para o commit da release precisa estar concluído com sucesso."
+            exit 1
+          }
+          run_id=$(jq -er '.id' <<< "$run")
+          attempt=$(jq -er '.run_attempt' <<< "$run")
+          printf 'version=%s\nrun_id=%s\nartifact=release-image-%s-%s\n' \
+            "${RELEASE_TAG#v}" "$run_id" "$GITHUB_SHA" "$attempt" >> "$GITHUB_OUTPUT"
+
+  publish:
+    needs: verify
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: dockerhub-release
+    permissions:
+      actions: read
+    outputs:
+      image: ${{ steps.push.outputs.image }}
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ needs.verify.outputs.run_id }}
+          name: ${{ needs.verify.outputs.artifact }}
+          path: ${{ runner.temp }}/release-image
+      - name: Conferir o checksum e a revisão da imagem
+        working-directory: ${{ runner.temp }}/release-image
+        run: |
+          sha256sum --check --strict image.tar.sha256
+          docker image load --input image.tar
+          image_revision=$(docker image inspect weather-forecast-mlops:local \
+            --format '{{ index .Config.Labels "org.opencontainers.image.revision" }}')
+          test "$image_revision" = "$GITHUB_SHA"
+      - name: Publicar a tag e confirmar o digest público
+        id: push
+        env:
+          VERSION: ${{ needs.verify.outputs.version }}
+          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+          DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+        run: |
+          image="docker.io/$DOCKERHUB_REPOSITORY:$VERSION"
+          manifest="https://registry-1.docker.io/v2/$DOCKERHUB_REPOSITORY/manifests/$VERSION"
+          token=$(curl --fail --silent --show-error --max-time 20 --get \
+            --data-urlencode 'service=registry.docker.io' \
+            --data-urlencode "scope=repository:$DOCKERHUB_REPOSITORY:pull" \
+            https://auth.docker.io/token | jq -er '.token | select(type == "string" and length > 0)')
+          printf '::add-mask::%s\n' "$token"
+          accept='application/vnd.oci.image.index.v1+json, application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.list.v2+json, application/vnd.docker.distribution.manifest.v2+json'
+          status=$(curl --silent --show-error --max-time 20 --head --output /dev/null \
+            --write-out '%{http_code}' --header "Authorization: Bearer $token" \
+            --header "Accept: $accept" "$manifest")
+          if [[ "$status" != 404 ]]; then
+            echo "::error::A tag já existe ou o Docker Hub não confirmou que ela está livre."
+            exit 1
+          fi
+          : "${DOCKERHUB_USERNAME:?Configure DOCKERHUB_USERNAME em dockerhub-release}"
+          : "${DOCKERHUB_TOKEN:?Configure DOCKERHUB_TOKEN em dockerhub-release}"
+          export DOCKER_CONFIG
+          DOCKER_CONFIG=$(mktemp -d)
+          trap 'docker logout > /dev/null 2>&1 || true; rm -r -- "$DOCKER_CONFIG"' EXIT
+          printf '%s' "$DOCKERHUB_TOKEN" | docker login --username "$DOCKERHUB_USERNAME" --password-stdin
+          docker image tag weather-forecast-mlops:local "$image"
+          docker image push "$image" | tee "$RUNNER_TEMP/docker-push.log"
+          pushed=$(sed -nE 's/^.* digest: (sha256:[a-f0-9]{64}) size: [0-9]+$/\1/p' "$RUNNER_TEMP/docker-push.log")
+          [[ "$pushed" =~ ^sha256:[a-f0-9]{64}$ ]]
+          public_digest=$(curl --fail --silent --show-error --retry 3 --max-time 20 \
+            --head --header "Authorization: Bearer $token" --header "Accept: $accept" "$manifest" \
+            | awk 'tolower($1) == "docker-content-digest:" {gsub(/\r/, "", $2); print $2}')
+          test "$public_digest" = "$pushed"
+          printf 'image=docker.io/%s@%s\n' "$DOCKERHUB_REPOSITORY" "$pushed" >> "$GITHUB_OUTPUT"
+
+  deploy:
+    needs: publish
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    environment: azure-production
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+      - name: Atualizar o ACI privado e verificar a versão servida
+        env:
+          RELEASE_IMAGE: ${{ needs.publish.outputs.image }}
+          AZURE_SUBSCRIPTION_ID: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+          AZURE_RESOURCE_GROUP: ${{ vars.AZURE_RESOURCE_GROUP }}
+          AZURE_ACI_NAME: ${{ vars.AZURE_ACI_NAME }}
+          AZURE_HEALTH_ORIGIN: ${{ vars.AZURE_HEALTH_ORIGIN }}
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+          DAGSHUB_USER_TOKEN: ${{ secrets.DAGSHUB_USER_TOKEN }}
+          DAGSHUB_REPO_OWNER: ${{ vars.DAGSHUB_REPO_OWNER }}
+          DAGSHUB_REPO_NAME: ${{ vars.DAGSHUB_REPO_NAME }}
+          DAGSHUB_USERNAME: ${{ vars.DAGSHUB_USERNAME }}
+          MLFLOW_MODEL_NAME: ${{ vars.MLFLOW_MODEL_NAME }}
+          MLFLOW_MODEL_VERSION: ${{ vars.MLFLOW_MODEL_VERSION }}
+          MLFLOW_MODEL_SHA256: ${{ vars.MLFLOW_MODEL_SHA256 }}
+        run: python scripts/azure_aci_release.py

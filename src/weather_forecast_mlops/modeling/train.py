@@ -1,4 +1,4 @@
-"""Compara dois regressores e avalia apenas o escolhido no teste futuro."""
+"""Compara regressores em janelas cronológicas e reavalia a receita escolhida."""
 
 import json
 import platform
@@ -13,9 +13,11 @@ from uuid import uuid4
 import numpy as np
 import pandas as pd
 from sklearn.ensemble import RandomForestRegressor
+from sklearn.linear_model import Ridge
 from sklearn.metrics import mean_absolute_error, root_mean_squared_error
-from sklearn.model_selection import TimeSeriesSplit
+from sklearn.model_selection import ParameterSampler, TimeSeriesSplit
 from sklearn.pipeline import Pipeline
+from sklearn.preprocessing import StandardScaler
 from xgboost import XGBRegressor
 
 from weather_forecast_mlops.config import DataConfig, TrainConfig
@@ -26,10 +28,32 @@ from weather_forecast_mlops.tracking import register_report
 ESTIMATORS = {"xgboost": XGBRegressor, "random_forest": RandomForestRegressor}
 
 
-def _fit(name: str, train: pd.DataFrame, config: TrainConfig) -> Pipeline:
+def _fit(name: str, train: pd.DataFrame, params: dict, seed: int) -> Pipeline:
     """Cria e ajusta o pipeline de um candidato com suas features, alvo e parâmetros."""
-    estimator = ESTIMATORS[name](random_state=config.seed, n_jobs=1, **config.models[name])
-    return Pipeline([("regressor", estimator)]).fit(train.loc[:, FEATURES], train[TARGET])
+    if name == "ridge":
+        steps = [("scale", StandardScaler()), ("regressor", Ridge(**params))]
+    else:
+        estimator = ESTIMATORS[name](random_state=seed, n_jobs=1, **params)
+        steps = [("regressor", estimator)]
+    return Pipeline(steps).fit(train.loc[:, FEATURES], train[TARGET])
+
+
+def _recipes(config: TrainConfig, name: str) -> list[dict]:
+    reference = config.models[name]
+    if name not in config.search_spaces:
+        return [reference]
+    space = config.search_spaces[name]
+    combinations = 1
+    for choices in space.values():
+        combinations *= len(choices)
+    recipes = [reference]
+    for sampled in ParameterSampler(
+        space, n_iter=min(config.search_iterations, combinations), random_state=config.seed
+    ):
+        params = {**reference, **sampled}
+        if params not in recipes:
+            recipes.append(params)
+    return recipes
 
 
 def _evaluate(
@@ -84,14 +108,61 @@ def _git_sha() -> str | None:
     return process.stdout.strip() if process.returncode == 0 else None
 
 
-def run_experiment(
-    history: pd.DataFrame, data: DataConfig, config: TrainConfig, output: Path
-) -> Path:
-    """Compara receitas no passado, avalia o XGBoost no teste reservado e registra o modelo.
+def _compare_recipes(
+    train: pd.DataFrame, config: TrainConfig, split: TimeSeriesSplit
+) -> tuple[list[dict], list[pd.DataFrame], list[dict], dict[str, dict]]:
+    metrics, predictions, trials = [], [], []
+    best_params = {}
+    windows = [(train.iloc[past], train.iloc[future]) for past, future in split.split(train)]
 
-    Recebe a série diária e as configurações de dados e treino. Retorna a pasta
-    com métricas, previsões, manifesto, pipeline e recibo do MLflow.
-    """
+    for name in config.models:
+        best_score = float("inf")
+        for trial, params in enumerate(_recipes(config, name)):
+            fold_metrics, fold_predictions = [], []
+            for fold, (past, future) in enumerate(windows, start=1):
+                predicted = _fit(name, past, params, config.seed).predict(future.loc[:, FEATURES])
+                fold_metrics.append(_evaluate("cv", name, fold, past, future, predicted))
+                fold_predictions.append(_prediction_rows("cv", name, future, predicted))
+            mae = np.array([row["mae_c"] for row in fold_metrics])
+            score = float(mae.mean())
+            trials.append(
+                {
+                    "model": name,
+                    "trial": trial,
+                    "params": json.dumps(params, sort_keys=True),
+                    "mae_mean_c": score,
+                    "mae_std_c": float(mae.std(ddof=1)),
+                    **{
+                        f"fold_{row['fold']}_{metric}": row[metric]
+                        for row in fold_metrics
+                        for metric in ("mae_c", "rmse_c", "bias_c")
+                    },
+                }
+            )
+            # Em empate, mantém a primeira receita, começando pela referência.
+            if score < best_score:
+                best_score = score
+                best_params[name] = params
+                best_metrics, best_predictions = fold_metrics, fold_predictions
+        metrics.extend(best_metrics)
+        predictions.extend(best_predictions)
+
+    for fold, (past, future) in enumerate(windows, start=1):
+        for name, feature in BASELINES.items():
+            metrics.append(_evaluate("cv", name, fold, past, future, future[feature]))
+            predictions.append(_prediction_rows("cv", name, future, future[feature]))
+    return metrics, predictions, trials, best_params
+
+
+def run_experiment(
+    history: pd.DataFrame,
+    data: DataConfig,
+    config: TrainConfig,
+    output: Path,
+    *,
+    test_previously_evaluated: bool = True,
+) -> Path:
+    """Busca receitas no desenvolvimento e exporta o pipeline avaliado e seus relatórios."""
     examples = build_examples(history, data)
     test_start = pd.Timestamp(config.test_start)
     test = examples.loc[examples.index >= test_start]
@@ -109,25 +180,17 @@ def run_experiment(
         if period[list(BASELINES.values())].isna().any().any():
             raise ValueError("As referências exigem histórico anterior à avaliação.")
 
-    metrics = []
-    predictions = []
-    # Cada fold amplia o passado disponível e preserva o intervalo até a validação.
     split = TimeSeriesSplit(n_splits=config.folds, test_size=config.validation_days, gap=gap)
-    for fold, (past_indices, future_indices) in enumerate(split.split(train), start=1):
-        past, future = train.iloc[past_indices], train.iloc[future_indices]
-        for name in ESTIMATORS:
-            predicted = _fit(name, past, config).predict(future.loc[:, FEATURES])
-            metrics.append(_evaluate("cv", name, fold, past, future, predicted))
-            predictions.append(_prediction_rows("cv", name, future, predicted))
-        for name, feature in BASELINES.items():
-            metrics.append(_evaluate("cv", name, fold, past, future, future[feature]))
-            predictions.append(_prediction_rows("cv", name, future, future[feature]))
-
+    metrics, predictions, trials, best_params = _compare_recipes(train, config, split)
     cv = pd.DataFrame(metrics)
-    summary = cv.groupby("model")["mae_c"].agg(["mean", "std"]).sort_values("mean")
-    # O XGBoost é a versão escolhida para publicação. O Random Forest segue como comparação.
-    champion = "xgboost"
-    fitted = _fit(champion, train, config)
+    means = cv.groupby("model")["mae_c"].mean()
+    if config.search_spaces:
+        champion = min(config.models, key=lambda name: (means.loc[name], name))
+        selection = "Menor MAE médio nos folds de desenvolvimento. Empate pelo nome da família."
+    else:
+        champion = "xgboost"
+        selection = "XGBoost definido para publicação; MAE da validação compara as receitas."
+    fitted = _fit(champion, train, best_params[champion], config.seed)
     predicted = fitted.predict(test.loc[:, FEATURES])
     metrics.append(_evaluate("test", champion, None, train, test, predicted))
     predictions.append(_prediction_rows("test", champion, test, predicted))
@@ -144,20 +207,31 @@ def run_experiment(
         "data_config": asdict(data),
         "train_config": asdict(config),
         "gap_days": gap,
-        "models": list(ESTIMATORS),
+        "models": list(config.models),
         "baselines": BASELINES,
         "features": FEATURES,
         "target": TARGET,
-        "selection": "XGBoost definido para publicação; MAE da validação compara as receitas.",
+        "selection": selection,
         "selected_candidate": champion,
+        "selected_params": best_params[champion],
+        "best_params_by_model": best_params,
         "candidate_beats_both_baselines_cv": bool(
-            summary.loc[champion, "mean"] < summary.loc[list(BASELINES), "mean"].min()
+            means.loc[champion] < means.loc[list(BASELINES)].min()
         ),
     }
     all_predictions = pd.concat(predictions)
     all_predictions["error_c"] = all_predictions["predicted_c"] - all_predictions[TARGET]
     directory = output / f"{datetime.now(UTC):%Y%m%dT%H%M%SZ}-{uuid4().hex[:8]}"
     directory.mkdir(parents=True)
+    if config.search_spaces:
+        trial_table = pd.DataFrame(trials).sort_values(["mae_mean_c", "model", "trial"])
+        trial_table.to_csv(directory / "search_trials.csv", index=False)
+        manifest["automl"] = {
+            "method": "ParameterSampler",
+            "trials_file": "search_trials.csv",
+            "trials_by_model": trial_table["model"].value_counts().to_dict(),
+            "test_previously_evaluated": test_previously_evaluated,
+        }
     model_path = directory / "model.joblib"
     manifest["model_file"] = model_path.name
     manifest["model_sha256"] = save_model(
@@ -171,6 +245,6 @@ def run_experiment(
         json.dumps(manifest, default=str, indent=2) + "\n",
         encoding="utf-8",
     )
-    # Salva os arquivos antes de publicar para permitir repetir o registro sem retreinar.
-    register_report(directory, data)
+    if not config.search_spaces:
+        register_report(directory, data)
     return directory

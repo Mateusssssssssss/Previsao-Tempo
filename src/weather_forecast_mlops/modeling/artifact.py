@@ -10,7 +10,7 @@ from pathlib import Path
 import joblib
 from sklearn.pipeline import Pipeline
 
-from weather_forecast_mlops.config import DataConfig
+from weather_forecast_mlops.config import MODEL_FAMILIES, DataConfig
 from weather_forecast_mlops.features import FEATURES, TARGET
 
 
@@ -90,7 +90,8 @@ def load_model(path: Path, version: str, config: DataConfig) -> ModelArtifact:
     if (
         not isinstance(pipeline, Pipeline)
         or tuple(getattr(pipeline, "feature_names_in_", ())) != FEATURES
-        or name not in ("xgboost", "random_forest")
+        or not isinstance(name, str)
+        or name not in MODEL_FAMILIES
         or not isinstance(dataset_hash, str)
         or not re.fullmatch("[0-9a-f]{64}", dataset_hash)
     ):

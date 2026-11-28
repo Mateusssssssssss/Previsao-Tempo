@@ -5,6 +5,35 @@ Projeto de portfólio orientado pelo [AGENTS.md](AGENTS.md). O objetivo é preve
 Cada linha representa um dia local. O alvo é a máxima diária a 2 m da reanálise
 ERA5 fornecida pela Open-Meteo, uma estimativa meteorológica em grade.
 
+## Tecnologias usadas
+
+| Etapa | Ferramentas |
+| --- | --- |
+| Dados e persistência | Open-Meteo/ERA5, PostgreSQL, SQLAlchemy e Alembic |
+| AutoML e relatórios | scikit-learn com busca de parâmetros e validação temporal, XGBoost, pandas, JupyterLab e Matplotlib |
+| Tracking e registro | MLflow, Model Registry e integração com DagsHub |
+| API e distribuição | FastAPI, Uvicorn, Docker Compose e Docker Hub |
+| Qualidade e segurança | pytest, Ruff, GitHub Actions, Trivy e Docker Scout |
+
+O CI usa **Trivy 0.76.2** para analisar os pacotes Debian e Python da imagem
+após o build. O relatório completo fica no artefato `trivy-image` da execução.
+Uma vulnerabilidade alta ou crítica com correção disponível reprova o job.
+O Docker Scout foi usado na revisão da imagem publicada. O
+[guia de operação](docs/operacao.md#varredura-de-vulnerabilidades) mostra como
+reproduzir a varredura.
+
+## Documentação
+
+| Guia | Conteúdo |
+| --- | --- |
+| [Docker e Docker Hub](docs/docker/README.md) | Imagem pública, Compose, Trivy e Docker Scout |
+| [Azure Container Instances](docs/deployment.md) | Campos do portal, porta 8000, variáveis seguras e teste da implantação |
+| [CI, CD e treinamento contínuo](docs/cicd-ct.md) | Release, Docker Hub, OIDC no Azure, Trivy e agenda mensal no Dagster |
+| [Arquitetura](docs/architecture.md) | Fluxo dos dados à API e estrutura atual do repositório |
+| [Operação](docs/operacao.md) | PostgreSQL, AutoML, MLflow/DagsHub e publicação |
+| [Monitoramento](docs/monitoring.md) | Rotas de saúde, logs e diagnóstico |
+| [Segurança](SECURITY.md) | Varredura, segredos e comunicação de vulnerabilidades |
+
 ## Estrutura
 
 | Caminho | Responsabilidade |
@@ -22,8 +51,9 @@ ERA5 fornecida pela Open-Meteo, uma estimativa meteorológica em grade.
 
 O treinamento exporta o pipeline selecionado. A CLI registra esse pipeline no
 MLflow sob demanda. A API serve a versão indicada no ambiente e guarda no
-PostgreSQL o histórico de emissões. Dagster, CD e monitoramento fazem parte das
-etapas previstas no guia.
+PostgreSQL o histórico de emissões. O CD automatiza a publicação e a
+atualização do Azure após configurar os ambientes protegidos. O Dagster
+agenda novos candidatos para revisão em um ambiente com o daemon ativo.
 
 ### Fluxo de leitura do código
 
@@ -33,7 +63,8 @@ etapas previstas no guia.
    observações, as tentativas de coleta e as revisões no PostgreSQL.
 2. **Treino e avaliação.** [features](src/weather_forecast_mlops/features/__init__.py)
    monta as entradas disponíveis até o corte. [train.py](src/weather_forecast_mlops/modeling/train.py)
-   faz o backtesting, avalia o XGBoost no teste de 2025 e salva o pipeline e os relatórios.
+   compara as receitas nas janelas cronológicas, avalia a receita selecionada
+   no período de 2025 e salva o pipeline e os relatórios.
 3. **Registro e carregamento.** [tracking.py](src/weather_forecast_mlops/tracking.py)
    registra o pipeline e as métricas no MLflow hospedado pelo DagsHub.
    [artifact.py](src/weather_forecast_mlops/modeling/artifact.py) define o pacote
@@ -50,7 +81,7 @@ Na raiz do projeto, com Python 3.12 e Docker disponíveis:
 ```powershell
 python -m venv .venv
 .\.venv\Scripts\Activate.ps1
-python -m pip install -e ".[dev,api,notebooks]"
+python -m pip install -e ".[dev,api,notebooks,tracking,orchestration]"
 Copy-Item .env.example .env
 docker compose up -d --wait postgres
 alembic upgrade head
@@ -70,6 +101,28 @@ O backfill padrão cobre 2020 a 2025. É possível reparar uma janela com
 Cada lote é transacional. O histórico preserva uma linha por local, fonte,
 produto e dia, registra revisões de valores e mantém a trilha das tentativas.
 A carga consulta a API pública, com retentativas limitadas para falhas transitórias.
+
+## AutoML com validação temporal
+
+O [guia de operação](docs/operacao.md) reúne a migração do PostgreSQL, o AutoML,
+o registro no MLflow/DagsHub e a execução da imagem do Docker Hub.
+
+```powershell
+weather-forecast train --train-config configs/automl.yaml
+```
+
+A busca compara XGBoost, Random Forest e Ridge com as mesmas features e três
+janelas de 365 dias. A primeira receita de cada família serve de referência.
+A busca amostra combinações sem reposição com a seed e o orçamento versionados.
+O Ridge usa padronização ajustada dentro de cada janela. O menor MAE médio escolhe
+os parâmetros e a família. O intervalo de seis dias protege a disponibilidade
+dos rótulos. A receita selecionada é reajustada no desenvolvimento e avaliada
+retrospectivamente em 2025, período já consultado pelo projeto.
+
+O comando grava `search_trials.csv`, `metrics.csv`, `predictions.csv`,
+`manifest.json` e `model.joblib` em uma nova pasta. O
+[notebook de métricas](notebooks/03_model_metrics.ipynb) abre por padrão a execução
+AutoML mais recente. O registro no MLflow é uma etapa explícita após a revisão.
 
 ## Importar uma avaliação anterior no MLflow
 
@@ -105,7 +158,7 @@ padrão `aracaju-temperature-max-next-day`.
 O comando recarrega a versão registrada, confere as previsões com as do pipeline
 original e retorna o ID do run, a URI de tracking e a URI numérica do modelo
 (`models:/<nome>/<versão>`). O PostgreSQL associa essa URI e o run ao SHA-256 do
-pacote. Para ativar na API um XGBoost importado para o DagsHub com esse comando,
+pacote. Para ativar na API um modelo importado para o DagsHub com esse comando,
 defina `MLFLOW_MODEL_NAME` com o nome utilizado no registro e `MLFLOW_MODEL_VERSION`
 com o número retornado. A API verifica o pacote antes de carregar a versão.
 
@@ -125,6 +178,24 @@ para carregar o histórico da Open-Meteo. Use `docker compose run --rm tools wea
 para gerar uma execução em `reports/metrics/` e
 `docker compose run --rm tools weather-forecast incremental` para atualizar as
 observações. Apenas o serviço de ferramentas monta os relatórios.
+
+### Imagem publicada e configuração de produção
+
+O Compose de produção reutiliza a imagem da API para executar as migrações.
+O PostgreSQL usa a imagem oficial, fica na rede interna e tem volume persistente.
+Configure em `WEATHER_IMAGE` a tag versionada ou o digest da imagem publicada.
+Use credenciais próprias do ambiente, uma conta de migração e uma conta de API
+com as permissões descritas abaixo. Os tokens do DagsHub são fornecidos apenas
+em runtime. Para migrar e iniciar, use Compose 2.24.4 ou mais recente.
+
+```powershell
+docker compose -f compose.yaml -f compose.production.yaml run --rm tools
+docker compose -f compose.yaml -f compose.production.yaml up -d api
+```
+
+A API escuta no loopback do host. Um serviço público exige um proxy com HTTPS
+e controle de acesso à emissão de previsões. O proxy pode verificar `/ready`
+para encaminhar tráfego somente após a API carregar a versão aprovada.
 
 No Linux, crie `reports/metrics` como seu usuário antes de subir o Compose
 (`mkdir -p reports/metrics`). Para gravar o treino com o proprietário do

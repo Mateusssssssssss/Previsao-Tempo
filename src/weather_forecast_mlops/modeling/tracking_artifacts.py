@@ -57,9 +57,10 @@ def load_selection(directory: Path, data_config: DataConfig) -> Selection:
         raise ValueError("As métricas não cobrem os folds, baselines e teste do experimento.")
     means = cv.groupby("model").mae_c.mean()
     if (
-        manifest["selection"] == "lowest mean cross-validation MAE in °C among trained candidates"
-        and min(candidates, key=lambda name: (means[name], name)) != artifact.name
-    ):
+        "automl" in manifest
+        or manifest["selection"]
+        == "lowest mean cross-validation MAE in °C among trained candidates"
+    ) and min(candidates, key=lambda name: (means[name], name)) != artifact.name:
         raise ValueError("O menor MAE médio de validação diverge da seleção no manifesto.")
     return Selection(directory, manifest, artifact.pipeline, metrics)
 
@@ -113,7 +114,7 @@ def log_selection(selection: Selection) -> None:
     if manifest.get("git_sha"):
         params["git_sha"] = manifest["git_sha"]
     params["features"] = json.dumps(manifest["features"])
-    for model, hyperparameters in train["models"].items():
+    for model, hyperparameters in manifest.get("best_params_by_model", train["models"]).items():
         params.update({f"{model}.{key}": value for key, value in hyperparameters.items()})
     params.update(
         {f"training_version.{key}": value for key, value in manifest["versions"].items()}
@@ -142,6 +143,9 @@ def log_selection(selection: Selection) -> None:
 
     for filename in ("metrics.csv", "manifest.json", "model.joblib"):
         mlflow.log_artifact(str(selection.directory / filename), artifact_path="evaluation")
+    if "automl" in manifest:
+        trials = selection.directory / "search_trials.csv"
+        mlflow.log_artifact(str(trials), artifact_path="evaluation")
     figures = selection.directory.parent.parent / "figures" / selection.directory.name
     for plot in sorted(figures.glob("*.png")):
         mlflow.log_artifact(str(plot), artifact_path="figures")

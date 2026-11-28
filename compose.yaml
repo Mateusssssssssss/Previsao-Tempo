@@ -24,7 +24,7 @@ x-tracking: &tracking
 
 services:
   postgres:
-    image: postgres:17.7
+    image: postgres:17.12-trixie
     environment:
       POSTGRES_DB: ${POSTGRES_DB:-weather}
       POSTGRES_USER: ${POSTGRES_USER:-weather}

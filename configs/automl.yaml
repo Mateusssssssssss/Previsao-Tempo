@@ -1,0 +1,32 @@
+test_start: 2025-01-01
+folds: 3
+validation_days: 365
+seed: 42
+search_iterations: 16
+models:
+  xgboost:
+    n_estimators: 200
+    max_depth: 3
+    learning_rate: 0.05
+    objective: reg:squarederror
+  random_forest:
+    n_estimators: 200
+    min_samples_leaf: 5
+    max_features: 0.8
+  ridge:
+    alpha: 1.0
+search_spaces:
+  xgboost:
+    n_estimators: [100, 200, 350]
+    max_depth: [2, 3, 4, 5]
+    learning_rate: [0.025, 0.05, 0.10]
+    min_child_weight: [1, 4, 8]
+    subsample: [0.75, 1.0]
+    reg_lambda: [1.0, 5.0]
+  random_forest:
+    n_estimators: [100, 200, 350]
+    max_depth: [4, 8, 14, null]
+    min_samples_leaf: [2, 5, 10, 16]
+    max_features: [0.5, 0.8, 1.0]
+  ridge:
+    alpha: [0.01, 0.1, 0.3, 1.0, 3.0, 10.0, 30.0, 100.0, 300.0]

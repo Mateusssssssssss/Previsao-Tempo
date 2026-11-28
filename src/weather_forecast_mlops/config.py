@@ -1,7 +1,7 @@
 """Configuração versionada e conexão por ambiente."""
 
 import os
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import date, time
 from pathlib import Path
 from typing import Any
@@ -41,6 +41,9 @@ class DataConfig:
             raise ValueError("Período histórico ou janela incremental inválida.")
 
 
+MODEL_FAMILIES = frozenset(("xgboost", "random_forest", "ridge"))
+
+
 @dataclass(frozen=True)
 class TrainConfig:
     """Define o corte do teste, as janelas temporais e os parâmetros dos regressores."""
@@ -50,13 +53,24 @@ class TrainConfig:
     validation_days: int
     seed: int
     models: dict[str, dict[str, Any]]
+    search_spaces: dict[str, dict[str, list[Any]]] = field(default_factory=dict)
+    search_iterations: int = 0
 
     def __post_init__(self) -> None:
         """Exige pelo menos duas janelas válidas e uma receita para cada regressor comparado."""
         if self.folds < 2 or self.validation_days < 1:
             raise ValueError("Configure pelo menos dois folds temporais com janela positiva.")
-        if set(self.models) != {"xgboost", "random_forest"}:
-            raise ValueError("Configure exatamente XGBoost e Random Forest.")
+        if not self.search_spaces:
+            if self.search_iterations != 0 or set(self.models) != {"xgboost", "random_forest"}:
+                raise ValueError("Configure XGBoost e Random Forest para o treino de referência.")
+            return
+        if (
+            self.search_iterations < 1
+            or set(self.search_spaces) != set(self.models)
+            or not set(self.models) <= MODEL_FAMILIES
+            or any(not space or not all(space.values()) for space in self.search_spaces.values())
+        ):
+            raise ValueError("Defina espaços de busca e um orçamento positivo para os modelos.")
 
 
 def load_data_config(path: Path) -> DataConfig:

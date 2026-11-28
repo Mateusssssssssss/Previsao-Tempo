@@ -50,6 +50,46 @@ def test_missing_days_raise_instead_of_shifting_across_gap(series, data_config):
         build_examples(series.drop(series.index[8]), data_config)
 
 
+def test_automl_selection_ignores_future_targets_and_exports_the_winner(
+    series, data_config, tmp_path
+):
+    config = TrainConfig(
+        test_start=date(2021, 5, 1),
+        folds=3,
+        validation_days=14,
+        seed=42,
+        models={"ridge": {"alpha": 1.0}, "random_forest": {"n_estimators": 4}},
+        search_spaces={"ridge": {"alpha": [0.1, 10.0]}, "random_forest": {"max_depth": [2, 4]}},
+        search_iterations=2,
+    )
+    original = run_experiment(series, data_config, config, tmp_path)
+    shifted = series.copy()
+    shifted.loc[str(config.test_start) :, TARGET] += 10
+    repeated = run_experiment(shifted, data_config, config, tmp_path)
+
+    manifests = [
+        json.loads((run / "manifest.json").read_text(encoding="utf-8"))
+        for run in (original, repeated)
+    ]
+    trials = pd.read_csv(original / "search_trials.csv")
+    pd.testing.assert_frame_equal(trials, pd.read_csv(repeated / "search_trials.csv"))
+    assert len(trials) == 6
+    assert all(manifest["selected_candidate"] == trials.iloc[0].model for manifest in manifests)
+    assert all(
+        manifest["selected_params"] == json.loads(trials.iloc[0].params) for manifest in manifests
+    )
+    selection = load_selection(original, data_config)
+    cv = selection.metrics.loc[selection.metrics.period.eq("cv")]
+    assert (pd.to_datetime(cv.start) - pd.to_datetime(cv.train_end) == pd.Timedelta(days=7)).all()
+    saved = pd.read_csv(original / "predictions.csv")
+    test = saved[saved.period.eq("test") & saved.model.eq(manifests[0]["selected_candidate"])]
+    examples = build_examples(series, data_config)
+    np.testing.assert_allclose(
+        selection.pipeline.predict(examples.loc[pd.to_datetime(test.target_date), FEATURES]),
+        test.predicted_c,
+    )
+
+
 def test_xgboost_is_registered_and_served(
     series, data_config, tmp_path, local_registry, monkeypatch
 ):

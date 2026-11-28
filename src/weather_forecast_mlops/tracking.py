@@ -212,7 +212,6 @@ def load_registered_model(config: DataConfig) -> RegisteredArtifact:
         # A versão resolve a execução e o caminho acima. Baixa apenas o pacote dessa origem.
         package = client.download_artifacts(record.run_id, artifact_path, directory)
         artifact = load_model(Path(package), run.data.tags["model_sha256"], config)
-    _require_xgboost(artifact)
     if artifact.dataset_hash != expected_dataset_hash:
         raise ValueError("O conjunto de dados do pacote difere da execução registrada.")
     # Uma mesma cópia pode ser registrada em duas versões; as emissões são distintas.

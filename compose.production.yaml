@@ -1,0 +1,22 @@
+services:
+  postgres:
+    ports: !reset []
+    restart: unless-stopped
+
+  tools:
+    build: !reset null
+    image: ${WEATHER_IMAGE:?defina WEATHER_IMAGE com a imagem publicada}
+    pull_policy: missing
+    volumes: !reset []
+
+  api:
+    build: !reset null
+    image: ${WEATHER_IMAGE:?defina WEATHER_IMAGE com a imagem publicada}
+    pull_policy: missing
+    restart: unless-stopped
+    volumes: !reset []
+    environment:
+      PGUSER: ${API_DB_USER:-}
+      PGPASSWORD: ${API_DB_PASSWORD:-}
+      DAGSHUB_USER_TOKEN: ${DAGSHUB_API_TOKEN:-}
+      DAGSHUB_USERNAME: ${DAGSHUB_API_USERNAME:-}
