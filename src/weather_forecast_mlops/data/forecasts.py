@@ -74,3 +74,13 @@ model_predictions = Table(
     UniqueConstraint("location", "target_date", "model_version", name="uq_prediction_issuance"),
     CheckConstraint("horizon_days = 1", name="ck_prediction_next_day"),
 )
+
+drift_notifications = Table(
+    "drift_notifications",
+    metadata,
+    Column("location", Text, primary_key=True),
+    Column("model_version", String(64), ForeignKey(model_versions.c.version), primary_key=True),
+    Column("window_end", Date, nullable=False),
+    Column("alert_started_on", Date),
+    Column("dispatched_at", DateTime(timezone=True)),
+)

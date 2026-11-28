@@ -14,6 +14,7 @@ ERA5 fornecida pela Open-Meteo, uma estimativa meteorológica em grade.
 | Tracking e registro | MLflow, Model Registry e integração com DagsHub |
 | API e distribuição | FastAPI, Uvicorn, Docker Compose e Docker Hub |
 | Qualidade e segurança | pytest, Ruff, GitHub Actions, Trivy e Docker Scout |
+| Orquestração e monitoramento | Dagster e Evidently, com CT acionado pelo GitHub Actions em caso de data drift |
 
 O CI usa **Trivy 0.76.2** para analisar os pacotes Debian e Python da imagem
 após o build. O relatório completo fica no artefato `trivy-image` da execução.
@@ -31,7 +32,7 @@ reproduzir a varredura.
 | [CI, CD e treinamento contínuo](docs/cicd-ct.md) | Release, Docker Hub, OIDC no Azure, Trivy e agenda mensal no Dagster |
 | [Arquitetura](docs/architecture.md) | Fluxo dos dados à API e estrutura atual do repositório |
 | [Operação](docs/operacao.md) | PostgreSQL, AutoML, MLflow/DagsHub e publicação |
-| [Monitoramento](docs/monitoring.md) | Rotas de saúde, logs e diagnóstico |
+| [Monitoramento](docs/monitoring.md) | Rotas de saúde, drift por versão, Evidently e disparo do CT |
 | [Segurança](SECURITY.md) | Varredura, segredos e comunicação de vulnerabilidades |
 
 ## Estrutura
@@ -42,6 +43,7 @@ reproduzir a varredura.
 | `src/weather_forecast_mlops/data/` | Cliente Open-Meteo, validação da série e persistência no PostgreSQL |
 | `src/weather_forecast_mlops/features/` | Agregados defasados e calendário |
 | `src/weather_forecast_mlops/modeling/` | Backtesting, seleção e teste final |
+| `src/weather_forecast_mlops/monitoring/` | Drift nas features, relatórios do Evidently e despacho do CT |
 | `src/weather_forecast_mlops/tracking.py` | Tracking e Model Registry no MLflow local ou no DagsHub |
 | `src/weather_forecast_mlops/api/` | FastAPI para emissão e consulta de previsões |
 | `alembic/` | Migrações do histórico diário, das ingestões e das previsões emitidas |

@@ -7,7 +7,9 @@ from zoneinfo import ZoneInfo
 from dagster import (
     Definitions,
     Field,
+    MetadataValue,
     OpExecutionContext,
+    Output,
     RunRequest,
     ScheduleEvaluationContext,
     job,
@@ -23,6 +25,8 @@ from weather_forecast_mlops.config import (
 )
 from weather_forecast_mlops.data.open_meteo import weather_session
 from weather_forecast_mlops.data.storage import incremental_start, ingest_window, load_history
+from weather_forecast_mlops.monitoring.dispatch import github_from_env, notify
+from weather_forecast_mlops.monitoring.drift import evaluate_drift, load_drift_config
 
 
 def month_window(start: date) -> tuple[date, date]:
@@ -30,6 +34,15 @@ def month_window(start: date) -> tuple[date, date]:
         raise ValueError("O mês de avaliação deve começar no dia 1.")
     next_month = (start + timedelta(days=31)).replace(day=1)
     return start, next_month - timedelta(days=1)
+
+
+def latest_training_month(window_end: date, availability_lag_days: int) -> date:
+    """Escolhe o último mês completo que estaria disponível no dia do alerta."""
+    available = window_end + timedelta(days=1 - availability_lag_days)
+    start, end = month_window(available.replace(day=1))
+    if available == end:
+        return start
+    return (start - timedelta(days=1)).replace(day=1)
 
 
 @op(config_schema={"holdout_start": Field(str, description="Primeiro dia do mês, YYYY-MM-DD.")})
@@ -88,4 +101,70 @@ def monthly_candidate(context: ScheduleEvaluationContext) -> RunRequest:
     )
 
 
-defs = Definitions(jobs=[continuous_training], schedules=[monthly_candidate])
+@op(
+    config_schema={
+        "window_end": Field(str, description="Último dia da janela, inclusive, em YYYY-MM-DD."),
+        "dispatch": Field(bool, default_value=False),
+    }
+)
+def evaluate_data_drift(context: OpExecutionContext) -> Output[str]:
+    root = project_root()
+    data = load_data_config(root / "configs/data.yaml")
+    config = load_drift_config(root / "configs/monitoring.yaml")
+    end = date.fromisoformat(context.op_config["window_end"])
+    if end >= datetime.now(ZoneInfo(data.timezone)).date():
+        raise ValueError("Use uma data alvo completa para encerrar a janela.")
+
+    engine = database_engine(env_file=root / ".env")
+    events = []
+    try:
+        path, summary = evaluate_drift(engine, data, config, end, root / "reports/monitoring")
+        context.log.info("Resultado %s. Relatório em %s.", summary["status"], path)
+        github = github_from_env() if context.op_config["dispatch"] else None
+        if github is not None:
+            for version, result in summary["models"].items():
+                event = notify(
+                    engine,
+                    github,
+                    location=data.location,
+                    version=version,
+                    window_end=end,
+                    status=result["status"],
+                )
+                if event is not None:
+                    events.append(event)
+                    context.log.info("CT acionado no GitHub Actions. Evento %s.", event)
+        if summary["status"] == "drift":
+            context.log.warning("Drift detectado. Confira o relatório e o estado do disparo.")
+    finally:
+        engine.dispose()
+    return Output(
+        str(path),
+        metadata={
+            "summary": MetadataValue.path(str(path)),
+            "status": summary["status"],
+            "github_enabled": github is not None,
+            "events": MetadataValue.json(events),
+        },
+    )
+
+
+@job
+def monitor_drift():
+    evaluate_data_drift()
+
+
+@schedule(job=monitor_drift, cron_schedule="0 8 * * *", execution_timezone="America/Maceio")
+def daily_data_drift(context: ScheduleEvaluationContext) -> RunRequest:
+    end = (context.scheduled_execution_time.date() - timedelta(days=1)).isoformat()
+    return RunRequest(
+        run_key=end,
+        run_config={
+            "ops": {"evaluate_data_drift": {"config": {"window_end": end, "dispatch": True}}}
+        },
+    )
+
+
+defs = Definitions(
+    jobs=[continuous_training, monitor_drift], schedules=[monthly_candidate, daily_data_drift]
+)

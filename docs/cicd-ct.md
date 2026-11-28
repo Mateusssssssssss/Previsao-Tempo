@@ -130,3 +130,17 @@ ops:
    termina na criação do candidato para revisão.
 
 [Agendamentos no Dagster](https://docs.dagster.io/api/dagster/schedules-sensors) · [AutoML e registro](operacao.md)
+
+## 5. Treinar quando o Evidently detectar drift
+
+A agenda diária de monitoramento verifica as entradas reais da API por versão.
+Quando abre um incidente de data drift, o Dagster dispara `ct.yml` em `main`
+com um ID que o GitHub usa para deduplicar o evento. O workflow seleciona
+o último mês completo de ERA5 que estaria disponível na data do alerta,
+reutiliza `continuous_training` e publica um artefato de candidato. A agenda
+mensal continua como opção para avaliações recorrentes.
+
+O runner do GitHub baixa a ERA5 pública para um PostgreSQL descartável e
+registra o resultado como artefato. O workflow recebe apenas metadados do
+incidente. Cadastre o token de despacho no ambiente do Dagster e ative a
+agenda diária conforme o [guia de monitoramento](monitoring.md#disparar-o-ct-no-github-actions).

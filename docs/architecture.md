@@ -15,6 +15,8 @@ flowchart LR
     AutoML --> Registry["MLflow / DagsHub"]
     Registry --> API["FastAPI / Uvicorn"]
     API --> PostgreSQL
+    PostgreSQL --> Drift["Dagster / Evidently"]
+    Drift --> CT["CT no GitHub Actions"]
     GitHub["GitHub Actions"] --> Scan["Build, testes e Trivy"]
     Scan --> Imagem["Imagem validada"]
     Imagem --> Hub["Docker Hub"]
@@ -50,6 +52,7 @@ Previsao-Tempo/
 │   ├── data/                   # Ingestão e persistência
 │   ├── features/
 │   ├── modeling/
+│   ├── monitoring/            # Evidently e disparo de CT
 │   ├── orchestration/         # CT mensal no Dagster
 │   └── tracking.py
 ├── scripts/azure_aci_release.py

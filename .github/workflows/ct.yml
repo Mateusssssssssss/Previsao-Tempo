@@ -1,0 +1,119 @@
+name: CT · Drift
+run-name: CT drift ${{ inputs.event_id }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      event_id:
+        description: Identificador do incidente
+        required: true
+        type: string
+      model_version:
+        description: Identificador da versão monitorada
+        required: true
+        type: string
+      window_end:
+        description: Data final da janela que iniciou o incidente
+        required: true
+        type: string
+
+permissions:
+  actions: read
+  contents: read
+
+concurrency:
+  group: ct-drift-${{ inputs.event_id }}
+  cancel-in-progress: false
+
+jobs:
+  candidate:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    services:
+      postgres:
+        image: postgres:17.12-trixie
+        env:
+          POSTGRES_USER: weather_ct
+          POSTGRES_PASSWORD: ephemeral_ct
+          POSTGRES_DB: weather_ct
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U weather_ct -d weather_ct"
+          --health-interval 5s --health-timeout 3s --health-retries 10
+    env:
+      DATABASE_URL: postgresql+psycopg://weather_ct:ephemeral_ct@127.0.0.1:5432/weather_ct
+      EVENT_ID: ${{ inputs.event_id }}
+      MODEL_VERSION: ${{ inputs.model_version }}
+      WINDOW_END: ${{ inputs.window_end }}
+    steps:
+      - name: Validar e deduplicar o evento
+        id: event
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          [[ "$EVENT_ID" =~ ^[a-f0-9]{64}$ && "$MODEL_VERSION" =~ ^[a-f0-9]{64}$ ]]
+          [[ "$WINDOW_END" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]]
+          previous=$(gh api --method GET --paginate \
+            "repos/$GITHUB_REPOSITORY/actions/workflows/ct.yml/runs" \
+            -f branch=main -f event=workflow_dispatch -f status=success \
+            --jq '.workflow_runs[].display_title')
+          if grep -Fxq "CT drift $EVENT_ID" <<< "$previous"; then
+            echo "duplicate=true" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
+        if: steps.event.outputs.duplicate != 'true'
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        if: steps.event.outputs.duplicate != 'true'
+        with:
+          python-version: "3.12"
+          cache: pip
+      - name: Preparar a janela do treinamento
+        if: steps.event.outputs.duplicate != 'true'
+        run: |
+          python -m pip install -e ".[orchestration]"
+          python - <<'PY'
+          import json
+          import os
+          from datetime import date, datetime
+          from pathlib import Path
+          from zoneinfo import ZoneInfo
+
+          from weather_forecast_mlops.config import load_data_config
+          from weather_forecast_mlops.orchestration.definitions import latest_training_month
+
+          data = load_data_config(Path("configs/data.yaml"))
+          end = date.fromisoformat(os.environ["WINDOW_END"])
+          if end >= datetime.now(ZoneInfo(data.timezone)).date():
+              raise SystemExit("O evento deve apontar para um dia já encerrado.")
+          holdout = latest_training_month(end, data.availability_lag_days)
+          if holdout <= data.history_end:
+              raise SystemExit("O evento ainda não permite avaliar um mês posterior ao histórico.")
+          config = {
+              "ops": {"train_monthly_candidate": {"config": {"holdout_start": str(holdout)}}}
+          }
+          path = Path(os.environ["RUNNER_TEMP"]) / "weather-ct.json"
+          path.write_text(json.dumps(config), encoding="utf-8")
+          PY
+      - name: Carregar a ERA5 em PostgreSQL descartável e treinar
+        if: steps.event.outputs.duplicate != 'true'
+        shell: bash
+        run: |
+          alembic upgrade head
+          weather-forecast backfill
+          export DAGSTER_HOME="$RUNNER_TEMP/dagster-ct"
+          mkdir -p "$DAGSTER_HOME"
+          dagster job execute -m weather_forecast_mlops.orchestration.definitions \
+            -j continuous_training -c "$RUNNER_TEMP/weather-ct.json"
+      - name: Guardar o candidato para revisão
+        if: steps.event.outputs.duplicate != 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: candidate-${{ inputs.event_id }}
+          path: reports/metrics/
+          if-no-files-found: error
+          retention-days: 14

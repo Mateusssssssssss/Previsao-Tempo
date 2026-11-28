@@ -1,0 +1,8 @@
+window_days: 30
+min_current_rows: 20
+min_reference_rows: 60
+reference_start: 2021-01-01
+reference_end: 2024-12-25
+# Wasserstein normalizada pelo desvio da referência. O alerta agrega 2 de 5 features.
+distance_threshold: 0.3
+drift_share_threshold: 0.4
